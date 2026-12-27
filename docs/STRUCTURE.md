@@ -31,10 +31,10 @@ state
 ├─ intentions            { '2027': { text, reflection } }
 └─ settings
      lang, accent, zoom, layout, density, spacing, contrast, dyslexic,
-     showBoards, boardsCollapsed, showWeekends, weekendShade, clockFormat,
-     hiddenLayers[], pomodoro{…}, display{…},
+     showBoards, boardsCollapsed, boardsWidth, showWeekends, weekendShade,
+     clockFormat, hiddenLayers[], hiddenStages[], pomodoro{…}, display{…},
      defaultStatus, defaultPriority,          null allowed (✕)
-     filters{ people[], locations[], stages[], statuses[], priorities[],
+     filters{ people[], locations[], delivery[], stages[], statuses[], priorities[],
               range, sort },
      deletedSaved{ people[], locations[], delivery[] }   tombstones
 ```
@@ -118,6 +118,19 @@ Renaming updates every event and filter that uses it.
 **Filter** — header Filters menu; OR within a type, AND across types;
 ✕ matches events with no status/priority. Boards and calendar share it.
 
+**Accounts / sync** — the site is public; there is no site-wide
+password. The Worker serves the app to anyone, and calendar data is
+protected by the account login: `/api/signup` and `/api/login` are
+open (throttled), every other `/api/` route requires a valid session
+cookie, and state is stored per user in D1. Logged out, the app runs
+local-only and shows the sync banner. Settings (logged in) can
+generate/revoke one personal API token per account (`lc_pat_…`,
+hash-only in D1 `api_tokens`, created lazily by the Worker) for an
+agent: `GET /api/agent/state`, `POST /api/agent/events` (validated,
+existing stages only, Settings defaults),
+`PATCH|DELETE /api/agent/events/:id`, `GET|POST /api/agent/stages`
+(create-if-missing) and `GET /api/agent/upcoming?days=` (repeats expanded).
+
 **Import/export** — JSON (whole state), Markdown notes, ICS. Imports go
 through `normalize()`, so imported people/places join the libraries and
 imported stages join the stage list. Export omits null status/priority.
@@ -131,3 +144,15 @@ imported stages join the stage list. Export omits null status/priority.
 4. Status/priority accept null in form, boards, detail, calendar,
    filters, sort, export and normalize; defaults come from Settings.
 5. CA/EN/ES string parity. Build passes. No dead exports/components.
+6. No site-wide password gate: the app is public even if old
+   `SITE_USER`/`SITE_PASSWORD` secrets exist; `/api/me` and
+   `/api/state` answer 401 without a session.
+
+## Mobile (<=760px)
+- Vertical split by default: boards top 44%, calendar below; both scroll
+  independently and share state/filters. Bottom nav: Boards / Split /
+  Calendar / Focus / + Event. Boards-only and calendar-only are tabs.
+- Focus/Pomodoro, pickers and suggest popovers are bottom sheets spanning
+  the viewport (8px margins, above the bottom nav); header menus are
+  full-width static; modals fit width with single-column rows.
+- Desktop layout unchanged.

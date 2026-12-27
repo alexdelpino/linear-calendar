@@ -1,6 +1,6 @@
 <script>
   import Icon from './Icon.svelte';
-  import { appState, hiddenCats, upcoming, countdown, catOf, STATUS, parse, clearFiltersState,
+  import { appState, upcoming, countdown, catOf, STATUS, parse, clearFiltersState,
            activeFilterCount, personMeta, locationMeta, deliveryMeta, eventPeople, eventLocations, PRIORITY, mapsUrl,
            cycleStatus, cyclePriority } from '../lib/store.js';
   import { strings } from '../lib/i18n.js';
@@ -19,8 +19,7 @@
         ? ['other'] : ['other', 'sneaky'],
       title: T.upcomingEvents, ic: 'calendar', empty: T.emptyEvents },
   ]);
-  const clearFilters = () => { hiddenCats.set(new Set());
-    appState.update(clearFiltersState); };
+  const clearFilters = () => appState.update(clearFiltersState);
 </script>
 
 <section id="boards" aria-label={T.boards}>

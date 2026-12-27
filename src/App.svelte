@@ -12,7 +12,7 @@
            download, eventToMd, parseMdNote, normalize, diffDays, addDays,
            daysInMonth, pad, DEFAULT_CATEGORIES, accentHex, duplicateEvent, formatClock, FIRST_YEAR,
            STATUS, PRIORITY, savedPeople, savedLocations, savedDeliveryPlaces, activeFilterCount, BOARD_RANGES, iso,
-           personMeta, locationMeta, deliveryMeta, BOARDS_WIDTH, clampBoardsWidth, clearFiltersState } from './lib/store.js';
+           personMeta, locationMeta, deliveryMeta, BOARDS_WIDTH, clampBoardsWidth, clearFiltersState, toggleHiddenStage } from './lib/store.js';
 
   let modal = $state(null);
   let printYear = $state(THIS_YEAR);
@@ -23,6 +23,8 @@
   let navOpen = $state(false);
   let selecting = $state(null);
   let boardsDrawer = $state(false);
+  let mobileView = $state('split'); // split | boards | calendar (mobile only)
+  let isMobile = $state(typeof window !== 'undefined' && window.innerWidth <= 760);
   let boardsResize = $state(null); // { id, startX, startW, width } while dragging the edge
   let clockNow = $state(new Date());
   /* Virtualized years 2018-2050: only years near the viewport render
@@ -49,8 +51,7 @@
     set.has(status) ? set.delete(status) : set.add(status);
     if (set.size) setFilters({ statuses: [...set] });
   }
-  const clearFilters = () => { hiddenCats.set(new Set());
-    appState.update(clearFiltersState); };
+  const clearFilters = () => appState.update(clearFiltersState);
   /* Cumulative multi-select: OR within a type, AND across types. */
   function toggleFilterValue(key, value) {
     const set = new Set(filters[key] || []);
@@ -81,6 +82,8 @@
   const yearPlaceholderH = $derived(
     ({ fit: 54, comfortable: 92, large: 136 })[zoom] * 12 + 170);
   const T = $derived(strings($appState.settings.lang));
+  const syncLabel = $derived($syncStatus === 'saving' ? T.syncSaving
+    : $syncStatus === 'error' ? T.syncError : T.syncSaved);
   const boardsWidth = $derived(boardsResize?.width ?? clampBoardsWidth($appState.settings.boardsWidth));
 
   /* Capes Nick Milo: vida / obligacions / amagades (sneaky) */
@@ -126,6 +129,9 @@
     setH();
     const ro = hdr && 'ResizeObserver' in window ? new ResizeObserver(setH) : null;
     ro?.observe(hdr);
+    const mq = window.matchMedia('(max-width: 760px)');
+    const onMq = () => isMobile = mq.matches; onMq();
+    mq.addEventListener?.('change', onMq);
     initSync();
     const clockT = setInterval(() => clockNow = new Date(), 1000);
     const SCROLL_KEY = 'linear-calendar-scroll';
@@ -159,7 +165,7 @@
           ?.scrollIntoView?.({ behavior: 'auto', block: 'center', inline: 'nearest' }));
       }
     });
-    return () => { ro?.disconnect(); io?.disconnect(); clearInterval(clockT);
+    return () => { ro?.disconnect(); io?.disconnect(); mq.removeEventListener?.('change', onMq); clearInterval(clockT);
       clearTimeout(scrollSaveT); saveScroll();
       wrapEl?.removeEventListener('scroll', onScroll);
       window.removeEventListener('beforeunload', saveScroll);
@@ -371,6 +377,7 @@
     else { dataMenu = false; stageMenu = false; filterMenu = false; sortMenu = false; navOpen = false; boardsDrawer = false; }
   };
   function toggleBoards() {
+    if (window.innerWidth <= 760) { mobileView = mobileView === 'boards' ? 'split' : 'boards'; return; }
     if (window.innerWidth <= 900) { boardsDrawer = !boardsDrawer; return; }
     setSetting('showBoards', !$appState.settings.showBoards);
   }
@@ -445,7 +452,6 @@
   }
   function resetData() {
     if (confirm(T.resetConfirm)) {
-      hiddenCats.set(new Set());
       appState.update(s => normalize({ events: undefined, categories: JSON.parse(JSON.stringify(DEFAULT_CATEGORIES)),
         settings: s.settings, theme: s.theme,
         intentions: s.intentions }));
@@ -461,8 +467,19 @@
 
 <a class="skip-link" href="#calendar">{T.skipToCalendar}</a>
 <header class:nav-open={navOpen}>
-  <div class="brand"><span class="brand-icon"><Icon name="calendar" /></span>{T.brand}
-    <span class="clock" aria-label={formatClock(clockNow, $appState.settings.clockFormat)}>{formatClock(clockNow, $appState.settings.clockFormat)}</span></div>
+  <div class="brand-cluster">
+    <div class="brand"><span class="brand-icon"><Icon name="calendar" /></span>{T.brand}
+      <span class="clock" aria-label={formatClock(clockNow, $appState.settings.clockFormat)}>{formatClock(clockNow, $appState.settings.clockFormat)}</span></div>
+    {#if $auth.available && $auth.email}
+      <span class="sync-status sync-{$syncStatus}" data-sync-status={$syncStatus}
+            role="status" aria-live="polite" aria-label={syncLabel}
+            title="{syncLabel} · {$auth.email}">
+        <span class="sync-dot" aria-hidden="true"></span>
+        <Icon name={$syncStatus === 'saving' ? 'timer' : $syncStatus === 'error' ? 'spark' : 'check'} />
+        <span class="sync-label">{syncLabel}</span>
+      </span>
+    {/if}
+  </div>
   <button class="hamburger" aria-label="Menu" aria-expanded={navOpen} onclick={() => navOpen = !navOpen}><Icon name="menu" /></button>
   <div class="hdr-group view-group" role="group" aria-label="Zoom">
   <div class="zoom-ctl" onclick={() => navOpen = false}>
@@ -494,7 +511,7 @@
           <button class="stage-menu-item" class:off={$hiddenCats.has(c.name)}
                   aria-pressed={!$hiddenCats.has(c.name)} style="--cat:{c.color}"
                   title={$hiddenCats.has(c.name) ? T.show : T.hide}
-                  onclick={() => hiddenCats.update(h => { h.has(c.name) ? h.delete(c.name) : h.add(c.name); return h; })}>
+                  onclick={() => appState.update(s => toggleHiddenStage(s, c.name))}>
             <span class="stage-dot"></span><Icon name={c.icon} />{c.name}
             <span class="spacer"></span>
             <Icon name={$hiddenCats.has(c.name) ? 'eye-off' : 'eye'} /></button>
@@ -633,12 +650,9 @@
     <button onclick={() => modal = { type: 'settings' }}>{T.settings}</button>
     {#if $auth.available}
       {#if $auth.email}
-        <span class="sync-status" title={$auth.email}>
-          {$syncStatus === 'saving' ? T.syncSaving : $syncStatus === 'error' ? T.syncError : T.syncSaved}
-        </span>
         <button onclick={logout}>{T.logout}</button>
       {:else}
-        <button class="primary" onclick={() => modal = { type: 'auth' }}>{T.login}</button>
+        <button class="primary login-btn" data-login onclick={() => modal = { type: 'auth' }}><Icon name="users" />{T.login}</button>
       {/if}
     {/if}
     <div class="menu-wrap">
@@ -662,16 +676,23 @@
     <input type="file" bind:this={importMdEl} accept=".md,text/markdown" multiple hidden onchange={importMd}>
     <input type="file" bind:this={importIcsEl} accept=".ics,text/calendar" hidden onchange={importIcsFile}>
   </div>
+  {#if $auth.available && !$auth.email}
+    <div class="sync-banner" data-sync-banner role="status">
+      <span class="sync-banner-icon"><Icon name="users" /></span>
+      <span class="sync-banner-copy"><strong>{T.syncBanner}</strong><small>{T.syncBannerHint}</small></span>
+      <button class="primary login-btn" data-sync-login onclick={() => modal = { type: 'auth' }}>{T.login}</button>
+    </div>
+  {/if}
 </header>
 
 <div class="layout" class:boards-collapsed={$appState.settings.boardsCollapsed}
-     class:boards-hidden={!$appState.settings.showBoards} class:drawer-open={boardsDrawer}
+     class:boards-hidden={!$appState.settings.showBoards} class:drawer-open={boardsDrawer} class:mobile-boards={mobileView === 'boards'} class:mobile-calendar={mobileView === 'calendar'}
      style="--boards-w:{boardsWidth}px">
   {#if boardsDrawer}
     <button class="drawer-backdrop" aria-label={T.closeBoards}
       onclick={() => boardsDrawer = false}></button>
   {/if}
-  {#if $appState.settings.showBoards || boardsDrawer}
+  {#if $appState.settings.showBoards || boardsDrawer || isMobile}
     <aside id="boards-sidebar" aria-label={T.boards}>
       <div class="sidebar-head">
         <span class="sidebar-title"><Icon name="note" />{T.boards}</span>
@@ -682,7 +703,7 @@
                            else setSetting('boardsCollapsed', !$appState.settings.boardsCollapsed); }}>
           <Icon name={$appState.settings.boardsCollapsed ? 'chevron-right' : 'chevron-left'} /></button>
       </div>
-      {#if !$appState.settings.boardsCollapsed || boardsDrawer}
+      {#if !$appState.settings.boardsCollapsed || boardsDrawer || isMobile}
         <Boards onOpen={ev => { boardsDrawer = false; openDetail(ev); }} />
         <p class="sidebar-credit">@aldepix</p>
       {/if}
@@ -731,6 +752,23 @@
 <p class="hint">{T.hint}</p>
   </div>
 </div>
+
+<nav class="mobile-nav" aria-label={T.boards}>
+  <button class:on={mobileView === 'boards'} aria-pressed={mobileView === 'boards'}
+    data-mobile-view="boards" onclick={() => mobileView = 'boards'}>
+    <Icon name="note" /><span>{T.boards}</span></button>
+  <button class:on={mobileView === 'split'} aria-pressed={mobileView === 'split'}
+    data-mobile-view="split" onclick={() => mobileView = 'split'}>
+    <Icon name="layers" /><span>{T.mobileSplit}</span></button>
+  <button class:on={mobileView === 'calendar'} aria-pressed={mobileView === 'calendar'}
+    data-mobile-view="calendar" onclick={() => { mobileView = 'calendar'; scrollToToday(); }}>
+    <Icon name="calendar" /><span>{T.mobileCalendar}</span></button>
+  <button data-mobile-focus
+      onclick={() => window.dispatchEvent(new CustomEvent('open-pomodoro'))}>
+    <Icon name="timer" /><span>{T.focus}</span></button>
+  <button class="mobile-nav-add" onclick={() => openForm()}>
+    <span aria-hidden="true">+</span><span>{T.newEvent.replace('+ ','')}</span></button>
+</nav>
 
 {#if !$appState.settings.onboarded}
   <div class="overlay onboarding-overlay" role="dialog" aria-modal="true" tabindex="-1" aria-label={T.welcomeTitle}>

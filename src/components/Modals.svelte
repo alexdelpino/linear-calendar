@@ -6,12 +6,12 @@
   import PreviewSelect from './PreviewSelect.svelte';
   import IconPicker from './IconPicker.svelte';
   import SelectChips from './SelectChips.svelte';
-  import { appState, hiddenCats, catOf, styleOf, countdown, mapsUrl, STATUS, PRIORITY,
+  import { appState, catOf, styleOf, countdown, mapsUrl, STATUS, PRIORITY,
            parse, uid, iso, SHAPES, LINE_STYLES, YEARS, THIS_YEAR, ACCENT_COLORS, accentHex, savedPeople, savedLocations, savedDeliveryPlaces, addStage, addLibraryItem, duplicateEvent, deleteStage, stageEvents,
            deleteSavedValue, restoreSavedValue, personMeta, locationMeta, deliveryMeta, setSavedMeta, renameSavedValue, renameStage, eventPeople, eventLocations,
            cycleStatus, cyclePriority } from '../lib/store.js';
   import { strings } from '../lib/i18n.js';
-  import { login } from '../lib/sync.js';
+  import { login, auth, agentTokenStatus, generateAgentToken, revokeAgentToken } from '../lib/sync.js';
   let authForm = $state({ email: '', password: '', signup: false, error: '', busy: false });
   async function submitAuth(e) {
     e.preventDefault();
@@ -21,6 +21,63 @@
     authForm.busy = false;
   }
   const T = $derived(strings($appState.settings.lang));
+  /* Login vs Android keyboard: size/position the overlay to the
+     visual viewport so the sheet sits above the keyboard instead of
+     behind it, and scroll the focused input into view. */
+  let vvBox = $state(null); // {h, top} from visualViewport while auth open
+  $effect(() => {
+    if (modal?.type !== 'auth' || !window.visualViewport) { vvBox = null; return; }
+    const vv = window.visualViewport;
+    const sync = () => vvBox = { h: vv.height, top: vv.offsetTop };
+    sync();
+    vv.addEventListener('resize', sync);
+    vv.addEventListener('scroll', sync);
+    return () => { vv.removeEventListener('resize', sync);
+                   vv.removeEventListener('scroll', sync); vvBox = null; };
+  });
+  const authFocus = e => setTimeout(() =>
+    e.target.scrollIntoView?.({ block: 'center', behavior: 'smooth' }), 250);
+  /* Personal API token (Dustin/agent): status loads when Settings
+     opens logged in; the plaintext exists only in this component
+     state right after generating, and is wiped when Settings closes. */
+  let tokenInfo = $state(null); // {exists, created_at, last_used_at}
+  let shownToken = $state('');
+  let tokenBusy = $state(false);
+  let tokenError = $state('');
+  let tokenCopied = $state(false);
+  let tokenLoadedFor = null;
+  $effect(() => {
+    if (modal?.type !== 'settings') {
+      shownToken = ''; tokenCopied = false; tokenLoadedFor = null; return;
+    }
+    if ($auth.email && tokenLoadedFor !== $auth.email) {
+      tokenLoadedFor = $auth.email; tokenError = '';
+      agentTokenStatus().then(info => tokenInfo = info)
+        .catch(err => tokenError = err.message);
+    }
+  });
+  async function makeToken() {
+    tokenBusy = true; tokenError = ''; tokenCopied = false;
+    try {
+      const data = await generateAgentToken();
+      shownToken = data.token;
+      tokenInfo = { exists: true, created_at: data.created_at, last_used_at: null };
+    } catch (err) { tokenError = err.message; }
+    tokenBusy = false;
+  }
+  async function killToken() {
+    tokenBusy = true; tokenError = '';
+    try {
+      await revokeAgentToken();
+      shownToken = ''; tokenCopied = false;
+      tokenInfo = { exists: false, created_at: null, last_used_at: null };
+    } catch (err) { tokenError = err.message; }
+    tokenBusy = false;
+  }
+  async function copyToken() {
+    try { await navigator.clipboard.writeText(shownToken); tokenCopied = true; }
+    catch { tokenError = shownToken; }
+  }
   let { modal, close, openForm, printYear = THIS_YEAR, onPrint = () => {} } = $props();
   let chosenYear = $state(THIS_YEAR);
   $effect(() => { if (modal?.type === 'print') chosenYear = printYear; });
@@ -90,9 +147,6 @@
     const old = $appState.categories[i]?.name;
     if (!old) return;
     appState.update(s => renameStage(s, old, name));
-    const next = $appState.categories[i]?.name;
-    if (next && next !== old)
-      hiddenCats.update(h => { if (h.has(old)) { h.delete(old); h.add(next); } return h; });
   }
   /* One clear Edit panel per saved person / location / stage:
      rename + icon + color together. Renaming updates every event
@@ -112,8 +166,6 @@
         return { ...s, categories: s.categories.map(c => c.name === name
           ? { ...c, icon: it.icon, color: it.color, kind: it.stageKind } : c) };
       });
-      if (name !== it.key)
-        hiddenCats.update(h => { if (h.has(it.key)) { h.delete(it.key); h.add(name); } return h; });
     } else {
       appState.update(s => setSavedMeta(
         renameSavedValue(s, it.kind, it.key, name), it.kind, name,
@@ -216,7 +268,6 @@
           <span class="spacer"></span>
           <button class="danger solid" data-confirm-stage-delete
             onclick={() => { const name = pendingStageDelete; pendingStageDelete = null;
-              hiddenCats.update(h => { h.delete(name); return h; });
               appState.update(s => deleteStage(s, name)); }}>
             {doomed.length ? T.deleteStageConfirm : T.delete}</button>
         </div>
@@ -595,6 +646,33 @@
           <option value="above">{T.labelAbove}</option>
           <option value="below">{T.labelBelow}</option>
         </select></label>
+      <h3 class="set-head">{T.agentToken}</h3>
+      {#if $auth.available && $auth.email}
+        <p class="muted">{T.agentTokenHint}</p>
+        {#if shownToken}
+          <p class="muted"><strong>{T.agentTokenOnce}</strong></p>
+          <div class="token-row">
+            <input readonly value={shownToken} data-agent-token
+              aria-label={T.agentToken} onclick={e => e.target.select()}>
+            <button type="button" data-copy-token onclick={copyToken}>
+              {tokenCopied ? T.agentTokenCopied : T.agentTokenCopy}</button>
+          </div>
+        {:else if tokenInfo}
+          <p class="muted">{tokenInfo.exists ? T.agentTokenExists : T.agentTokenNone}</p>
+        {/if}
+        {#if tokenError}<p class="auth-error" role="alert">{tokenError}</p>{/if}
+        <div class="form-actions">
+          <button type="button" class="primary" data-generate-token
+            disabled={tokenBusy} onclick={makeToken}>
+            {tokenInfo?.exists ? T.agentTokenRegenerate : T.agentTokenGenerate}</button>
+          {#if tokenInfo?.exists}
+            <button type="button" class="danger" data-revoke-token
+              disabled={tokenBusy} onclick={killToken}>{T.agentTokenRevoke}</button>
+          {/if}
+        </div>
+      {:else}
+        <p class="muted">{T.agentTokenLogin}</p>
+      {/if}
       <div class="form-actions"><span class="spacer"></span>
         <button class="primary" onclick={close}>{T.doneBtn}</button></div>
     </div>
@@ -633,16 +711,19 @@
 {/if}
 
 {#if modal?.type === 'auth'}
-  <div class="overlay" role="dialog" aria-modal="true" tabindex="-1" onpointerdown={e => e.target === e.currentTarget && close()}>
+  <div class="overlay auth-overlay" role="dialog" aria-modal="true" tabindex="-1"
+       style={vvBox ? `height:${vvBox.h}px;top:${vvBox.top}px;bottom:auto` : ''}
+       onpointerdown={e => e.target === e.currentTarget && close()}>
     <form class="sheet auth-sheet" onsubmit={submitAuth}>
       <h2>{authForm.signup ? T.signup : T.login}</h2>
       <p class="muted">{T.syncHint}</p>
       <label class="set-col">{T.email}
-        <input type="email" required autocomplete="email" bind:value={authForm.email}></label>
+        <input type="email" required autocomplete="email" inputmode="email"
+          onfocus={authFocus} bind:value={authForm.email}></label>
       <label class="set-col">{T.password}
         <input type="password" required minlength="8"
           autocomplete={authForm.signup ? 'new-password' : 'current-password'}
-          bind:value={authForm.password}></label>
+          onfocus={authFocus} bind:value={authForm.password}></label>
       {#if authForm.signup}<p class="muted">{T.passwordHint}</p>{/if}
       {#if authForm.error}<p class="auth-error">{authForm.error}</p>{/if}
       <button type="submit" class="primary" disabled={authForm.busy}>

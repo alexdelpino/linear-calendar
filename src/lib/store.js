@@ -1,4 +1,4 @@
-import { writable, get } from 'svelte/store';
+import { writable, derived, get } from 'svelte/store';
 import { ICONS } from './icons.js';
 import { strings } from './i18n.js';
 
@@ -213,7 +213,7 @@ export const DEFAULT_SETTINGS = {
   deletedSaved: { people: [], locations: [], delivery: [] },
   defaultStatus: 'todo', defaultPriority: 'medium',
   onboarded: true, clockFormat: '24', pomodoro: { focus: 25, break: 5, longBreak: 15, cycles: 4, sound: true },
-  layout: 'linear', density: 'normal', dyslexic: true, zoom: 'comfortable', hiddenLayers: [], lang: 'en', spacing: 'normal', contrast: 'normal', accent: 'blue',
+  layout: 'linear', density: 'normal', dyslexic: true, zoom: 'comfortable', hiddenLayers: [], hiddenStages: [], lang: 'en', spacing: 'normal', contrast: 'normal', accent: 'blue',
   /* Event display: what the dot-line label shows and how it looks. */
   display: { name: true, daysLeft: true, icon: true, time: false, people: false, labelPos: 'above' },
 };
@@ -352,6 +352,11 @@ export function normalize(s) {
       ? st.deletedSaved[k] : []).map(v => str(v).trim()).filter(Boolean))];
   if (!Array.isArray(st.hiddenLayers)) st.hiddenLayers = [];
   st.hiddenLayers = st.hiddenLayers.filter(l => LAYER_KINDS[l]);
+  /* Hidden stages (eye toggles) live in settings so they persist and
+     sync like everything else; only existing stages can be hidden. */
+  st.hiddenStages = [...new Set((Array.isArray(st.hiddenStages)
+    ? st.hiddenStages : []).map(v => str(v).trim()).filter(Boolean))]
+    .filter(n => s.categories.some(c => c.name === n));
   if (!['linear','stacked'].includes(st.layout)) st.layout = 'linear';
   if (!['fit','comfortable','large'].includes(st.zoom)) st.zoom = 'comfortable';
   if (!['compact','normal','ample'].includes(st.density)) st.density = 'normal';
@@ -411,7 +416,15 @@ function load() {
 }
 
 export const appState = writable(load());
-export const hiddenCats = writable(new Set());
+/* Derived from synced settings.hiddenStages: hiding a stage on one
+   browser/PC hides it everywhere the account syncs. */
+export const hiddenCats = derived(appState,
+  s => new Set(s.settings?.hiddenStages || []));
+export const toggleHiddenStage = (s, name) => {
+  const set = new Set(s.settings?.hiddenStages || []);
+  set.has(name) ? set.delete(name) : set.add(name);
+  return { ...s, settings: { ...s.settings, hiddenStages: [...set] } };
+};
 appState.subscribe(s => { try { localStorage.setItem(LS_KEY, JSON.stringify(s)); } catch (e) {} });
 
 export const catOf = (s, name) =>
@@ -474,9 +487,9 @@ export const activeFilterCount = (f = {}) =>
   (Array.isArray(f.priorities) ? f.priorities.length : 0);
 /* Clear filters, one place for header + boards: reset every filter
    group to neutral and unhide all layers (sort is not a filter and
-   is kept). Callers also reset the hiddenCats store. */
+   is kept). Hidden stages/layers are unhidden too. */
 export const clearFiltersState = s => ({ ...s, settings: { ...s.settings,
-  hiddenLayers: [],
+  hiddenLayers: [], hiddenStages: [],
   filters: { ...DEFAULT_FILTERS, sort: s.settings.filters?.sort || 'date',
              people: [], locations: [], delivery: [], stages: [],
              statuses: [...DEFAULT_FILTERS.statuses], priorities: [] },
@@ -503,6 +516,86 @@ export const sortEvents = (list, sort = 'date', s = null) => {
   }
   return list.sort(byDate);
 };
+
+
+/* Calendar label layout: labels must never overlap. Each label gets a
+   reserved interval (in visible day-units) that also covers its event
+   line, and lanes are interval-packed by that reserved interval.
+   Crowding degrades gracefully, in this order: hide secondary info
+   (days-left / time / people), then abbreviate titles to the width
+   actually available, then shrink the label font and drop meta icons.
+   Full title always stays in the tooltip / detail. */
+export function abbreviateTitle(title, maxChars) {
+  const t = String(title ?? '').trim().replace(/\s+/g, ' ');
+  if (t.length <= maxChars) return t;
+  if (maxChars <= 1) return '…';
+  const words = t.split(' ');
+  // Very tight: initials carry more identity than a chopped first word
+  // ("VFX III Flips render" -> "VIFR…"), unless it is a single word.
+  if (maxChars <= 7 && words.length > 1) {
+    const initials = words.map(w => [...w][0]).join('').toUpperCase();
+    return initials.length <= maxChars ? initials + '…' : initials.slice(0, maxChars - 1) + '…';
+  }
+  // Keep whole words while they fit, then mark the cut.
+  let out = '';
+  for (const w of words) {
+    const next = out ? out + ' ' + w : w;
+    if (next.length > maxChars - 1) break;
+    out = next;
+  }
+  if (out && out.length >= (maxChars - 1) * 0.5) return out + '…';
+  return t.slice(0, maxChars - 1).trimEnd() + '…';
+}
+const LABEL_TIERS = [
+  { secondary: true,  icons: true,  font: 1,    cap: 8,   maxChars: 42 },
+  { secondary: false, icons: true,  font: 0.92, cap: 6.5, maxChars: 30 },
+  { secondary: false, icons: false, font: 0.85, cap: 4.8, maxChars: 18 },
+  { secondary: false, icons: false, font: 0.78, cap: 3.4, maxChars: 10 },
+];
+export function layoutLabels(items, totalUnits) {
+  const total = Math.max(1, totalUnits || 31);
+  const pack = tierIdx => {
+    const tier = LABEL_TIERS[tierIdx];
+    const laid = items.map(it => {
+      const flip = !it.multi && it.x > total * 0.72;
+      const room = Math.max(0.9, flip ? it.x + 0.5 : total - it.x + 0.5);
+      const cap = Math.min(tier.cap, room);
+      const charW = 0.17 * tier.font;
+      const iconCount = tier.icons ? (it.iconCount || 0) : 0;
+      const chrome = 0.55 + iconCount * 0.42;
+      const charsFit = Math.max(3, Math.floor((cap - chrome) / charW));
+      const title = it.showName === false ? ''
+        : abbreviateTitle(it.title, Math.min(tier.maxChars, charsFit));
+      const secondary = tier.secondary && it.secondary ? it.secondary : '';
+      const text = [title, secondary].filter(Boolean).join(' · ');
+      const width = Math.min(cap, Math.max(0.9,
+        chrome + [...text].length * charW));
+      const labelStart = flip ? it.x - width : it.x;
+      const labelEnd = flip ? it.x : it.x + width;
+      return { ...it, flip, tier: tierIdx, fontScale: tier.font,
+        showSecondary: !!secondary, showIcons: tier.icons && it.iconsOn !== false,
+        labelText: text, labelUnits: width,
+        occStart: Math.min(labelStart, it.x),
+        occEnd: Math.max(labelEnd, it.xEnd ?? it.x) };
+    });
+    const laneEnds = [];
+    for (const seg of [...laid].sort((a, b) =>
+        a.occStart - b.occStart || b.occEnd - a.occEnd)) {
+      let lane = laneEnds.findIndex(end => end <= seg.occStart - 0.12);
+      if (lane < 0) { lane = laneEnds.length; laneEnds.push(seg.occEnd); }
+      else laneEnds[lane] = seg.occEnd;
+      seg.lane = lane;
+    }
+    return { laid, lanes: laneEnds.length, tier: tierIdx };
+  };
+  // Degrade only as far as crowding forces: a month that packs into a
+  // few lanes keeps full labels; a packed month sheds secondary info
+  // first, then title length, then font size.
+  let result = pack(items.length > 16 ? 1 : 0);
+  while (result.lanes > 5 && result.tier < LABEL_TIERS.length - 1)
+    result = pack(result.tier + 1);
+  return result;
+}
 
 export function instances(s, hCats) {
   const out = [], yStart = `${YEARS[0]}-01-01`, yEnd = `${YEARS[YEARS.length - 1]}-12-31`;
@@ -706,10 +799,12 @@ export function renameStage(s, oldName, newName) {
   const filters = { ...(s.settings?.filters || {}) };
   if (Array.isArray(filters.stages))
     filters.stages = uniqueNames(filters.stages.map(v => v === oldName ? next : v));
+  const hiddenStages = uniqueNames((s.settings?.hiddenStages || [])
+    .map(v => v === oldName ? next : v));
   return { ...s,
     categories: s.categories.map(c => c.name === oldName ? { ...c, name: next } : c),
     events: s.events.map(e => e.category === oldName ? { ...e, category: next } : e),
-    settings: { ...s.settings, filters } };
+    settings: { ...s.settings, filters, hiddenStages } };
 }
 /* Deleting a stage also deletes its events (Alex asked for an explicit
    warning listing them first). The last stage can never be deleted:
@@ -718,7 +813,9 @@ export const stageEvents = (s, name) => s.events.filter(e => e.category === name
 export function deleteStage(s, name) {
   if (s.categories.length <= 1 || !s.categories.some(c => c.name === name)) return s;
   return { ...s, categories: s.categories.filter(c => c.name !== name),
-           events: s.events.filter(e => e.category !== name) };
+           events: s.events.filter(e => e.category !== name),
+           settings: { ...s.settings, hiddenStages:
+             (s.settings?.hiddenStages || []).filter(n => n !== name) } };
 }
 export const formatClock = (date, format = '24') => {
   let h = date.getHours(); const m = pad(date.getMinutes()), sec = pad(date.getSeconds());

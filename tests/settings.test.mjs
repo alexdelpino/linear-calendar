@@ -9,12 +9,12 @@ const dist = new URL('../dist/', import.meta.url);
 const jsFile = readdirSync(new URL('assets/', dist)).find(f => f.endsWith('.js'));
 const bundle = readFileSync(new URL(`assets/${jsFile}`, dist), 'utf8');
 
-function loadApp(seedState, scroll) {
+function loadApp(seedState, scroll, fetchImpl) {
   const dom = new JSDOM(`<!doctype html><html><body><div id="app"></div></body></html>`, {
     url: 'https://calendari.example/', runScripts: 'dangerously', pretendToBeVisual: true,
   });
   const { window } = dom;
-  window.fetch = () => Promise.reject(new Error('offline')); // local-only mode
+  window.fetch = fetchImpl || (() => Promise.reject(new Error('offline'))); // local-only mode
   if (seedState) window.localStorage.setItem('linear-calendar-v2', JSON.stringify(seedState));
   if (scroll !== undefined) window.localStorage.setItem('linear-calendar-scroll', String(scroll));
   const script = window.document.createElement('script');
@@ -1177,8 +1177,8 @@ btnByText(wm, 'Done').click(); await tick();
 const workerSrc = readFileSync(new URL('../worker/worker.js', import.meta.url), 'utf8');
 const swSrc = readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8');
 const appSrc = readFileSync(new URL('../src/App.svelte', import.meta.url), 'utf8');
-check('worker: timing-safe basic auth + CSRF origin + security headers',
-  /timingSafeEqual\(got, want\)/.test(workerSrc) && /bad origin/.test(workerSrc) &&
+check('worker: no site password gate + CSRF origin + security headers',
+  !/SITE_PASSWORD|WWW-Authenticate/.test(workerSrc) && /bad origin/.test(workerSrc) &&
   /X-Content-Type-Options/.test(workerSrc) && /frame-ancestors 'none'/.test(workerSrc));
 check('worker: login/signup rate limit + hashed sessions + PBKDF2',
   /ATTEMPT_LIMIT = 10/.test(workerSrc) && /too many attempts/.test(workerSrc) &&
@@ -1643,9 +1643,82 @@ check('clearFiltersState resets every group + layers, keeps sort', (() => {
     c.settings.hiddenLayers.length === 0 &&
     c.settings.filters.sort === 'title' &&
     c.settings.boardFilters.range === 'all'; })());
+/* Sync must carry ALL settings, not just events: build a state with
+   every setting non-default, JSON-roundtrip it (the push payload),
+   normalize it (the pull), and check nothing was dropped/reset. */
+const syncState = store.normalize({
+  theme: 'dark',
+  categories: [
+    { name: 'Uni', color: '#123456', icon: 'flask', kind: 'task' },
+    { name: 'Quedades Núria', color: '#654321', icon: 'cake', kind: 'social' }],
+  events: [{ id: 'e1', title: 'Entrega', start: '2027-01-03', end: '2027-01-03',
+    time: '23:59', category: 'Uni', status: 'doing', priority: 'high',
+    people: 'Núria Puig', locations: ['Casa'], delivery: 'Secretaria',
+    description: 'desc' }],
+  libraries: {
+    people: [{ name: 'Núria Puig', color: '#aa3366', icon: 'star' }],
+    locations: [{ name: 'Casa', color: '#3366aa', icon: 'home' }],
+    delivery: [{ name: 'Secretaria', color: '#66aa33', icon: 'pin' }] },
+  peopleMeta: { 'núria puig': { color: '#aa3366', icon: 'star' } },
+  locationMeta: { casa: { color: '#3366aa', icon: 'home' } },
+  deliveryMeta: { secretaria: { color: '#66aa33', icon: 'pin' } },
+  intentions: { 2027: { intentions: 'Acabar el TFG' } },
+  settings: {
+    showBoards: false, boardsCollapsed: true, boardsWidth: 456,
+    showWeekends: false, weekendShade: false,
+    filters: { people: ['Núria Puig'], locations: ['Casa'],
+      delivery: ['Secretaria'], stages: ['Uni'], statuses: ['doing', 'done'],
+      priorities: ['high', 'none'], range: 'month', sort: 'priority' },
+    deletedSaved: { people: ['Vell'], locations: [], delivery: [] },
+    defaultStatus: null, defaultPriority: 'low',
+    onboarded: true, clockFormat: '12',
+    pomodoro: { focus: 50, break: 10, longBreak: 30, cycles: 3, sound: false },
+    layout: 'stacked', density: 'compact', dyslexic: false, zoom: 'large',
+    hiddenLayers: ['sneaky'], hiddenStages: ['Quedades Núria'],
+    lang: 'ca', spacing: 'roomy', contrast: 'high', accent: '#12ab34',
+    display: { name: false, daysLeft: false, icon: false, time: true,
+      people: true, labelPos: 'below', shape: 'ring', lineStyle: 'dashed' } },
+});
+const pulled = store.normalize(JSON.parse(JSON.stringify(syncState)));
+check('sync roundtrip: theme/accent/lang/zoom/clock/display survive', (() => {
+  const a = syncState.settings, b = pulled.settings;
+  return pulled.theme === 'dark' && b.accent === '#12ab34' && b.lang === 'ca' &&
+    b.zoom === 'large' && b.clockFormat === '12' && b.layout === 'stacked' &&
+    b.density === 'compact' && b.spacing === 'roomy' && b.contrast === 'high' &&
+    b.dyslexic === false && b.showWeekends === false && b.weekendShade === false &&
+    JSON.stringify(b.display) === JSON.stringify(a.display); })());
+check('sync roundtrip: boards width/collapsed/filters/sort/hidden survive', (() => {
+  const b = pulled.settings;
+  return b.showBoards === false && b.boardsCollapsed === true &&
+    b.boardsWidth === 456 &&
+    JSON.stringify(b.filters) === JSON.stringify(syncState.settings.filters) &&
+    JSON.stringify(b.hiddenLayers) === '["sneaky"]' &&
+    JSON.stringify(b.hiddenStages) === '["Quedades Núria"]'; })());
+check('sync roundtrip: pomodoro/defaults/stages/libraries/meta/intentions survive', (() => {
+  const b = pulled.settings;
+  return JSON.stringify(b.pomodoro) === JSON.stringify(syncState.settings.pomodoro) &&
+    b.defaultStatus === null && b.defaultPriority === 'low' &&
+    JSON.stringify(b.deletedSaved) === JSON.stringify(syncState.settings.deletedSaved) &&
+    JSON.stringify(pulled.categories) === JSON.stringify(syncState.categories) &&
+    JSON.stringify(pulled.libraries) === JSON.stringify(syncState.libraries) &&
+    JSON.stringify(pulled.peopleMeta) === JSON.stringify(syncState.peopleMeta) &&
+    JSON.stringify(pulled.locationMeta) === JSON.stringify(syncState.locationMeta) &&
+    JSON.stringify(pulled.deliveryMeta) === JSON.stringify(syncState.deliveryMeta) &&
+    pulled.intentions[2027].intentions === 'Acabar el TFG' &&
+    pulled.events[0].delivery === 'Secretaria'; })());
+check('hidden stages: rename/delete/clear keep settings in step', (() => {
+  const renamed = store.renameStage(syncState, 'Quedades Núria', 'Aniversaris');
+  const deleted = store.deleteStage(renamed, 'Aniversaris');
+  const cleared = store.clearFiltersState(syncState);
+  return renamed.settings.hiddenStages.join() === 'Aniversaris' &&
+    deleted.settings.hiddenStages.length === 0 &&
+    cleared.settings.hiddenStages.length === 0 &&
+    store.toggleHiddenStage(syncState, 'Uni').settings.hiddenStages.length === 2 &&
+    store.toggleHiddenStage(syncState, 'Quedades Núria')
+      .settings.hiddenStages.length === 0; })());
 {
   // In-memory D1 mock: just enough SQL surface for worker/worker.js.
-  const users = [], sessions = new Map(), states = new Map(), attempts = new Map();
+  const users = [], sessions = new Map(), states = new Map(), attempts = new Map(), apiTokens = new Map();
   let nextId = 1;
   const DB = { prepare(sql) { let args = [];
     const stmt = { bind(...a) { args = a; return stmt; },
@@ -1653,6 +1726,12 @@ check('clearFiltersState resets every group + layers, keeps sort', (() => {
         if (sql.includes('FROM sessions')) { const t = sessions.get(args[0]);
           const u = t && users.find(x => x.id === t.user_id);
           return u && t.expires_at > args[1] ? { id: u.id, email: u.email } : null; }
+        if (sql.includes('FROM api_tokens t')) {
+          const t = [...apiTokens.values()].find(x => x.token_hash === args[0]);
+          const u = t && users.find(x => x.id === t.user_id);
+          return u ? { id: u.id, email: u.email } : null; }
+        if (sql.includes('FROM api_tokens')) { const t = apiTokens.get(args[0]);
+          return t ? { created_at: t.created_at, last_used_at: t.last_used_at } : null; }
         if (sql.includes('FROM auth_attempts')) return attempts.get(args[0]) || null;
         if (sql.includes('FROM states')) return states.get(args[0]) || null;
         if (sql.includes('FROM users')) { const u = users.find(x => x.email === args[0]);
@@ -1666,6 +1745,18 @@ check('clearFiltersState resets every group + layers, keeps sort', (() => {
         if (sql.includes('INSERT INTO sessions'))
           sessions.set(args[0], { user_id: args[1], expires_at: args[2] });
         else if (sql.includes('DELETE FROM sessions')) sessions.delete(args[0]);
+        else if (sql.includes('INSERT INTO api_tokens'))
+          apiTokens.set(args[0], { user_id: args[0], token_hash: args[1],
+            created_at: args[2], last_used_at: null });
+        else if (sql.includes('DELETE FROM api_tokens')) apiTokens.delete(args[0]);
+        else if (sql.includes('UPDATE api_tokens')) {
+          const t = [...apiTokens.values()].find(x => x.token_hash === args[1]);
+          if (t) t.last_used_at = args[0]; }
+        else if (sql.startsWith('UPDATE states')) {
+          const cur = states.get(args[2]);
+          if (!cur || cur.updated_at !== args[3]) return { meta: { changes: 0 } };
+          states.set(args[2], { json: args[0], updated_at: args[1] });
+          return { meta: { changes: 1 } }; }
         else if (sql.includes('INSERT INTO states'))
           states.set(args[0], { json: args[1], updated_at: args[2] });
         else if (sql.includes('INSERT INTO auth_attempts'))
@@ -1692,10 +1783,15 @@ check('clearFiltersState resets every group + layers, keeps sort', (() => {
     /HttpOnly/.test(signup.headers.get('Set-Cookie')));
   const put = await req('/api/state', { method: 'PUT',
     headers: { 'Content-Type': 'application/json', Cookie: cookie },
-    body: JSON.stringify({ state: { events: [{ id: 'e1' }], categories: [] } }) });
+    body: JSON.stringify({ state: syncState }) });
   const got = await (await req('/api/state', { headers: { Cookie: cookie } })).json();
   check('worker: PUT then GET state roundtrip (other browser sees it)',
     put.status === 200 && got.state.events[0].id === 'e1' && !!got.updated_at);
+  check('worker: synced state includes ALL settings verbatim',
+    JSON.stringify(got.state.settings) === JSON.stringify(syncState.settings) &&
+    got.state.theme === 'dark' &&
+    JSON.stringify(got.state.libraries) === JSON.stringify(syncState.libraries) &&
+    JSON.stringify(got.state.categories) === JSON.stringify(syncState.categories));
   const badLogin = await req('/api/login', { method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email: 'alex@example.com', password: 'wrong-pass' }) });
@@ -1704,18 +1800,414 @@ check('clearFiltersState resets every group + layers, keeps sort', (() => {
     body: JSON.stringify({ email: 'alex@example.com', password: 'secret123' }) });
   check('worker: wrong password 401, right password logs in',
     badLogin.status === 401 && login.status === 200);
-  const gated = { ...env, SITE_USER: 'alex', SITE_PASSWORD: 'pw' };
-  const noBasic = await worker.fetch(
-    new Request('https://calendari.example/api/me'), gated);
-  const withBasic = await worker.fetch(new Request('https://calendari.example/api/me',
-    { headers: { Authorization: 'Basic ' + btoa('alex:pw'), Cookie: cookie } }), gated);
-  check('worker: Basic Auth gates app+API, session cookie still works behind it',
-    noBasic.status === 401 && withBasic.status === 200);
+  // Public site: even with legacy SITE_* secrets present there is no
+  // site-wide password; data stays behind the account session.
+  const legacy = { ...env, SITE_USER: 'alex', SITE_PASSWORD: 'pw' };
+  const publicApp = await worker.fetch(
+    new Request('https://calendari.example/'), legacy);
+  const meAnon = await worker.fetch(
+    new Request('https://calendari.example/api/me'), legacy);
+  const stateAnon = await worker.fetch(
+    new Request('https://calendari.example/api/state'), legacy);
+  const meSession = await worker.fetch(new Request('https://calendari.example/api/me',
+    { headers: { Cookie: cookie } }), legacy);
+  check('worker: site public without password, /api/ needs account session',
+    publicApp.status === 200 && meAnon.status === 401 &&
+    stateAnon.status === 401 && meSession.status === 200);
+  /* Personal API token for Dustin/agent. */
+  const tokStatusAnon = await req('/api/token');
+  const tokStatus0 = await (await req('/api/token',
+    { headers: { Cookie: cookie } })).json();
+  check('worker token: status needs session, none at first',
+    tokStatusAnon.status === 401 && tokStatus0.exists === false);
+  const gen = await req('/api/token', { method: 'POST',
+    headers: { Cookie: cookie } });
+  const { token } = await gen.json();
+  const tokStatus1 = await (await req('/api/token',
+    { headers: { Cookie: cookie } })).json();
+  check('worker token: generate shows lc_pat_ once, status hides it',
+    gen.status === 201 && /^lc_pat_[0-9a-f]{64}$/.test(token) &&
+    tokStatus1.exists === true && !('token' in tokStatus1) &&
+    [...apiTokens.values()][0].token_hash !== token);
+  const agent = (path, opts = {}) => req(path, { ...opts,
+    headers: { 'Content-Type': 'application/json',
+               Authorization: 'Bearer ' + token, ...(opts.headers || {}) } });
+  check('worker agent: no/bad/session-only auth -> 401',
+    (await req('/api/agent/state')).status === 401 &&
+    (await req('/api/agent/state', { headers: {
+      Authorization: 'Bearer lc_pat_' + '0'.repeat(64) } })).status === 401 &&
+    (await req('/api/agent/state', { headers: { Cookie: cookie } })).status === 401);
+  const agentState = await (await agent('/api/agent/state')).json();
+  check('worker agent: GET state with token',
+    agentState.state.events[0].id === 'e1' && !!agentState.updated_at);
+  const added = await agent('/api/agent/events', { method: 'POST',
+    body: JSON.stringify({ title: 'Dentista', start: '2027-01-05',
+      time: '10:30', stage: 'quedades núria', people: ['Núria Puig'],
+      location: 'Casa', description: 'revisió' }) });
+  const addedBody = await added.json();
+  check('worker agent: POST event defaults + stage/people/location normalized',
+    added.status === 201 && addedBody.event.category === 'Quedades Núria' &&
+    addedBody.event.status === null && addedBody.event.priority === 'low' &&
+    addedBody.event.people === 'Núria Puig' &&
+    addedBody.event.locations.join() === 'Casa' &&
+    addedBody.event.end === '2027-01-05');
+  const minimal = await agent('/api/agent/events', { method: 'POST',
+    body: JSON.stringify({ event: { title: 'Gimnàs setmanal',
+      start: '2027-01-04', repeat: 'weekly' } }) });
+  check('worker agent: minimal event defaults to first stage',
+    minimal.status === 201 &&
+    (await minimal.json()).event.category === 'Uni');
+  await agent('/api/agent/events', { method: 'POST',
+    body: JSON.stringify({ title: 'Ja fet', start: '2027-01-02',
+      status: 'done' }) });
+  const invalid = await Promise.all([
+    { start: '2027-01-05' },
+    { title: 'X', start: '2027-02-30' },
+    { title: 'X', start: '2027-01-05', end: '2027-01-04' },
+    { title: 'X', start: '2027-01-05', time: '25:00' },
+    { title: 'X', start: '2027-01-05', status: 'later' },
+    { title: 'X', start: '2027-01-05', stage: 'Nope' },
+  ].map(body => agent('/api/agent/events',
+    { method: 'POST', body: JSON.stringify(body) })));
+  check('worker agent: invalid events rejected 400',
+    invalid.every(r => r.status === 400));
+  const upcoming = await (await agent(
+    '/api/agent/upcoming?from=2027-01-01&days=7')).json();
+  check('worker agent: upcoming sorted, done excluded, days_left set',
+    upcoming.from === '2027-01-01' && upcoming.to === '2027-01-07' &&
+    upcoming.events.map(e => e.title).join('|') ===
+      'Entrega|Gimnàs setmanal|Dentista' &&
+    upcoming.events[0].days_left === 2);
+  const upcomingDone = await (await agent(
+    '/api/agent/upcoming?from=2027-01-01&days=21&include_done=1')).json();
+  check('worker agent: upcoming expands weekly + include_done',
+    upcomingDone.events.filter(e => e.title === 'Gimnàs setmanal').length === 3 &&
+    upcomingDone.events.some(e => e.title === 'Ja fet'));
+  const stateAfter = await (await req('/api/state',
+    { headers: { Cookie: cookie } })).json();
+  check('worker agent: appended events visible to the app session',
+    stateAfter.state.events.some(e => e.title === 'Dentista') &&
+    stateAfter.updated_at !== got.updated_at);
+  const stages0 = await (await agent('/api/agent/stages')).json();
+  check('worker agent: GET stages lists existing',
+    stages0.stages.map(c => c.name).join('|') === 'Uni|Quedades Núria');
+  const cinema = await agent('/api/agent/stages', { method: 'POST',
+    body: JSON.stringify({ name: 'Cinema', kind: 'other', icon: 'film' }) });
+  const cinemaBody = await cinema.json();
+  const cinemaAgain = await agent('/api/agent/stages', { method: 'POST',
+    body: JSON.stringify({ name: 'cinema', kind: 'task' }) });
+  check('worker agent: POST stage creates once, folded re-post is no-op',
+    cinema.status === 201 && cinemaBody.created === true &&
+    cinemaBody.stage.icon === 'film' && /^#[0-9a-f]{6}$/.test(cinemaBody.stage.color) &&
+    cinemaAgain.status === 200 &&
+    (await cinemaAgain.json()).created === false);
+  const badStages = await Promise.all([
+    {}, { name: 'X', kind: 'nope' }, { name: 'X', color: 'red' },
+    { name: 'X', icon: 'nope' },
+  ].map(body => agent('/api/agent/stages',
+    { method: 'POST', body: JSON.stringify(body) })));
+  check('worker agent: invalid stages rejected 400',
+    badStages.every(r => r.status === 400));
+  const patched = await agent('/api/agent/events/' + addedBody.event.id,
+    { method: 'PATCH', body: JSON.stringify({ stage: 'cinema',
+      title: 'Dentista nou', status: 'doing', time: '11:00' }) });
+  const patchedBody = await patched.json();
+  check('worker agent: PATCH moves stage + fields, keeps id/people',
+    patched.status === 200 && patchedBody.event.id === addedBody.event.id &&
+    patchedBody.event.category === 'Cinema' &&
+    patchedBody.event.title === 'Dentista nou' &&
+    patchedBody.event.status === 'doing' && patchedBody.event.time === '11:00' &&
+    patchedBody.event.people === 'Núria Puig' &&
+    patchedBody.event.start === '2027-01-05');
+  const sometimeEv = await (await agent('/api/agent/events',
+    { method: 'POST', body: JSON.stringify({ title: 'Mirar Raygun',
+      sometime: '2027-01', stage: 'Uni' }) })).json();
+  const movedSometime = await (await agent(
+    '/api/agent/events/' + sometimeEv.event.id, { method: 'PATCH',
+      body: JSON.stringify({ category: 'Cinema' }) })).json();
+  check('worker agent: PATCH sometime event stage only (Raygun case)',
+    movedSometime.event.category === 'Cinema' &&
+    movedSometime.event.sometime === '2027-01' &&
+    movedSometime.event.start === '');
+  const dated = await (await agent(
+    '/api/agent/events/' + sometimeEv.event.id, { method: 'PATCH',
+      body: JSON.stringify({ start: '2027-01-20' }) })).json();
+  check('worker agent: PATCH start clears sometime',
+    dated.event.start === '2027-01-20' && dated.event.end === '2027-01-20' &&
+    dated.event.sometime === '');
+  const badPatch = await Promise.all([
+    agent('/api/agent/events/nope', { method: 'PATCH',
+      body: JSON.stringify({ title: 'X' }) }),
+    agent('/api/agent/events/' + addedBody.event.id, { method: 'PATCH',
+      body: JSON.stringify({ stage: 'Nope' }) }),
+    agent('/api/agent/events/' + addedBody.event.id, { method: 'PATCH',
+      body: JSON.stringify({ end: '2020-01-01' }) }),
+  ]);
+  check('worker agent: PATCH unknown id 404, invalid 400',
+    badPatch[0].status === 404 && badPatch[1].status === 400 &&
+    badPatch[2].status === 400);
+  const deleted = await agent('/api/agent/events/' + sometimeEv.event.id,
+    { method: 'DELETE' });
+  const deletedAgain = await agent(
+    '/api/agent/events/' + sometimeEv.event.id, { method: 'DELETE' });
+  const stateFinal = await (await agent('/api/agent/state')).json();
+  check('worker agent: DELETE removes once, second 404, stage persists',
+    deleted.status === 200 && (await deleted.json()).deleted === sometimeEv.event.id &&
+    deletedAgain.status === 404 &&
+    !stateFinal.state.events.some(e => e.id === sometimeEv.event.id) &&
+    stateFinal.state.categories.some(c => c.name === 'Cinema') &&
+    stateFinal.state.events.find(e => e.id === addedBody.event.id)
+      .category === 'Cinema');
+  const regen = await (await req('/api/token', { method: 'POST',
+    headers: { Cookie: cookie } })).json();
+  check('worker token: regenerate revokes the old token',
+    regen.token !== token &&
+    (await agent('/api/agent/state')).status === 401 &&
+    (await req('/api/agent/state', { headers: {
+      Authorization: 'Bearer ' + regen.token } })).status === 200);
+  await req('/api/token', { method: 'DELETE', headers: { Cookie: cookie } });
+  check('worker token: revoke kills access, status empty',
+    (await req('/api/agent/state', { headers: {
+      Authorization: 'Bearer ' + regen.token } })).status === 401 &&
+    (await (await req('/api/token',
+      { headers: { Cookie: cookie } })).json()).exists === false);
 }
+
 check('sync client: probes /api/me, 15s pull, focus refresh',
   /api\('\/api\/me'\)/.test(readFileSync(new URL('../src/lib/sync.js', import.meta.url), 'utf8')) &&
   /setInterval\(refresh, 15000\)/.test(readFileSync(new URL('../src/lib/sync.js', import.meta.url), 'utf8')));
 
+
+{
+  const wh = loadApp(syncState); await tick();
+  const dh = wh.document;
+  check('hidden stages load from synced settings (badge + persisted)',
+    dh.querySelector('.stage-menu-btn .hidden-count')?.textContent === '1' &&
+    state(wh).settings.hiddenStages.join() === 'Quedades Núria');
+  dh.querySelector('.stage-menu-btn').click(); await tick();
+  const uniItem = [...dh.querySelectorAll('.stage-menu-item')]
+    .find(b => b.textContent.includes('Uni'));
+  uniItem.click(); await tick();
+  check('eye toggle writes settings.hiddenStages (persisted + synced)',
+    state(wh).settings.hiddenStages.includes('Uni') &&
+    state(wh).settings.hiddenStages.length === 2);
+}
+/* Account login visibility + first-sync directions, end to end in the
+   bundle with a mocked /api: logged out (401) must show a prominent
+   banner + header button; signup uploads the existing local calendar;
+   login downloads the remote calendar over this browser's local one. */
+{
+  const jsonRes = (status, body) => Promise.resolve({
+    status, ok: status >= 200 && status < 300, json: async () => body });
+  const seed = title => ({ settings: { onboarded: true, lang: 'en' },
+    events: [{ id: 'x1', title, start: '2027-01-03', end: '2027-01-03',
+      category: 'Uni', status: 'doing', priority: 'high' }] });
+  const fillAuth = async (win, email, password) => {
+    const doc = win.document;
+    const em = doc.querySelector('.auth-sheet input[type="email"]');
+    const pw = doc.querySelector('.auth-sheet input[type="password"]');
+    em.value = email; em.dispatchEvent(new win.Event('input', { bubbles: true }));
+    pw.value = password; pw.dispatchEvent(new win.Event('input', { bubbles: true }));
+    await tick();
+    doc.querySelector('.auth-sheet button[type="submit"]').click();
+    await tick(); await tick();
+  };
+
+  // Signup on the browser that already has the calendar -> uploads it.
+  let uploaded = null;
+  const wUp = loadApp(seed('Local calendar'), undefined, (path, opts = {}) => {
+    if (path === '/api/me') return jsonRes(401, { user: null });
+    if (path === '/api/signup') return jsonRes(201, { email: 'alex@example.com' });
+    if (path === '/api/state' && opts.method === 'PUT') {
+      uploaded = JSON.parse(opts.body).state;
+      return jsonRes(200, { updated_at: '2026-12-27T20:00:00Z' });
+    }
+    if (path === '/api/state') return jsonRes(200, { state: null, updated_at: null });
+    return jsonRes(404, {});
+  });
+  await tick(); await tick();
+  const dUp = wUp.document;
+  check('logged out + API available: sync banner + header Log in are prominent',
+    !!dUp.querySelector('[data-sync-banner]') &&
+    /Log in to sync across browsers/.test(dUp.querySelector('[data-sync-banner]').textContent) &&
+    !!dUp.querySelector('header [data-login]') &&
+    !!dUp.querySelector('[data-sync-login]'));
+  dUp.querySelector('[data-sync-login]').click(); await tick();
+  check('banner button opens the account login modal',
+    !!dUp.querySelector('.auth-sheet input[type="email"]'));
+  [...dUp.querySelectorAll('.auth-sheet button')]
+    .find(b => /Create account/.test(b.textContent)).click(); await tick();
+  await fillAuth(wUp, 'alex@example.com', 'secret123');
+  check('signup uploads existing local state immediately, banner gone',
+    uploaded?.events?.some(e => e.title === 'Local calendar') &&
+    !dUp.querySelector('[data-sync-banner]'));
+  check('sync indicator left in brand cluster, Saved state, not in actions',
+    !!dUp.querySelector('header .brand-cluster .sync-status.sync-saved[data-sync-status="saved"]') &&
+    !dUp.querySelector('header .action-group .sync-status') &&
+    dUp.querySelector('header').firstElementChild.classList.contains('brand-cluster') &&
+    /Saved/.test(dUp.querySelector('.sync-status .sync-label').textContent));
+
+  // Login in a fresh/incognito browser -> downloads the remote calendar.
+  const remote = seed('Remote calendar');
+  const wDown = loadApp(seed('Incognito local'), undefined, (path, opts = {}) => {
+    if (path === '/api/me') return jsonRes(401, { user: null });
+    if (path === '/api/login') return jsonRes(200, { email: 'alex@example.com' });
+    if (path === '/api/state' && !opts.method)
+      return jsonRes(200, { state: remote, updated_at: '2026-12-27T20:05:00Z' });
+    if (path === '/api/token' && !opts.method)
+      return jsonRes(200, { exists: false, created_at: null, last_used_at: null });
+    if (path === '/api/token' && opts.method === 'POST')
+      return jsonRes(201, { token: 'lc_pat_' + 'a'.repeat(64),
+        created_at: '2026-12-27T22:00:00Z' });
+    if (path === '/api/token' && opts.method === 'DELETE')
+      return jsonRes(200, { ok: true, exists: false });
+    return jsonRes(404, {});
+  });
+  await tick(); await tick();
+  const dDown = wDown.document;
+  check('incognito: banner explains account protects the calendar',
+    /protected by your account/.test(
+      dDown.querySelector('[data-sync-banner]')?.textContent || ''));
+  dDown.querySelector('[data-sync-login]').click(); await tick();
+  await fillAuth(wDown, 'alex@example.com', 'secret123');
+  check('login downloads remote state over local, banner gone',
+    state(wDown).events.some(e => e.title === 'Remote calendar') &&
+    !state(wDown).events.some(e => e.title === 'Incognito local') &&
+    !dDown.querySelector('[data-sync-banner]'));
+  [...dDown.querySelectorAll('header button')]
+    .find(b => b.textContent.trim() === 'Settings').click();
+  await tick(); await tick();
+  check('settings: agent token section with generate when logged in',
+    !!dDown.querySelector('[data-generate-token]') &&
+    /Dustin \/ agent API token/.test(dDown.querySelector('.sheet').textContent));
+  dDown.querySelector('[data-generate-token]').click();
+  await tick(); await tick();
+  check('settings: token shown once with copy + revoke',
+    dDown.querySelector('[data-agent-token]')?.value ===
+      'lc_pat_' + 'a'.repeat(64) &&
+    !!dDown.querySelector('[data-copy-token]') &&
+    !!dDown.querySelector('[data-revoke-token]'));
+  dDown.querySelector('[data-revoke-token]').click();
+  await tick(); await tick();
+  check('settings: revoke hides token again',
+    !dDown.querySelector('[data-agent-token]') &&
+    !dDown.querySelector('[data-revoke-token]'));
+}
+
+/* Crowded month: labels must never overlap. Unit-pack 40 long-titled
+   events into one week and verify reserved intervals per lane are
+   disjoint, secondary info is hidden first, titles abbreviated and
+   font shrunk; then the same through the real UI. */
+{
+  check('abbreviateTitle: initials when tight, words when room',
+    store.abbreviateTitle('VFX III Flips render final', 6) === 'VIFRF…' &&
+    store.abbreviateTitle('Showreel checkpoint delivery', 14) === 'Showreel…' &&
+    store.abbreviateTitle('Short', 10) === 'Short');
+  const items = Array.from({ length: 40 }, (_, i) => ({
+    x: (i % 7) + 0.5, xEnd: (i % 7) + 0.5, multi: false,
+    title: `Very long event title number ${i} with extra words`,
+    secondary: '3 days left · 23:59 · Núria Puig', iconCount: 3 }));
+  const { laid, lanes, tier } = store.layoutLabels(items, 31);
+  let overlap = false;
+  for (let l = 0; l < lanes; l++) {
+    const row = laid.filter(x => x.lane === l)
+      .sort((a, b) => a.occStart - b.occStart);
+    for (let i = 1; i < row.length; i++)
+      if (row[i].occStart < row[i - 1].occEnd + 0.12 - 1e-9) overlap = true;
+  }
+  check('crowded month: no label overlap in any lane', !overlap && lanes > 1);
+  check('crowded month: secondary hidden, titles abbreviated, font shrunk',
+    tier >= 2 && laid.every(x => !x.showSecondary && x.fontScale < 1 &&
+      x.labelText.length <= 18 && !/days left|23:59/.test(x.labelText)));
+  const calm = store.layoutLabels([{ x: 2.5, xEnd: 2.5, multi: false,
+    title: 'Dentist', secondary: '2 days left', iconCount: 1 }], 31);
+  check('calm month: full label + secondary kept',
+    calm.tier === 0 && calm.laid[0].labelText === 'Dentist · 2 days left' &&
+    calm.laid[0].fontScale === 1);
+  const late = store.layoutLabels([{ x: 29.5, xEnd: 29.5, multi: false,
+    title: 'A very long late month event title here', secondary: '', iconCount: 1 }], 31);
+  check('late-month label flips left inside the month',
+    late.laid[0].flip && late.laid[0].occStart >= 0 && late.laid[0].occEnd <= 31);
+
+  const crowded = { settings: { onboarded: true, lang: 'en',
+      display: { name: true, daysLeft: true, icon: true, time: true, people: true } },
+    events: Array.from({ length: 30 }, (_, i) => ({
+      id: 'crowd' + i, title: `Extremely long crowded event title ${i} for testing`,
+      start: store.addDays(todayIso, i % 7), end: store.addDays(todayIso, i % 7),
+      time: '23:59', category: 'Uni', status: 'doing', people: 'Núria Puig',
+      location: 'Gran Via de les Corts Catalanes 1122, Barcelona' })) };
+  const wCrowd = loadApp(crowded); await tick(); await tick();
+  const lines = [...wCrowd.document.querySelectorAll('.current-month .ev-line')];
+  check('crowded UI month: tiered labels, no secondary, abbreviated',
+    lines.length >= 20 && lines.every(el => +el.dataset.tier >= 1) &&
+    lines.every(el => !/days left|23:59|Núria/.test(
+      el.querySelector('.ev-label-text').textContent)) &&
+    lines.every(el => el.querySelector('.ev-label-text').textContent.length <= 30));
+  const cssCrowd = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8');
+  check('label width/font driven by reserved interval CSS',
+    /\.ev-label\{max-width:calc\(var\(--label-units,8\) \* 100cqw \/ var\(--total-units,31\)\)/.test(cssCrowd) &&
+    /var\(--label-font,1\)/.test(cssCrowd));
+  check('sync indicator left + fixed width: state text never shifts header',
+    /\.brand-cluster\{display:inline-flex;align-items:center;[^}]*margin-right:auto/.test(cssCrowd) &&
+    /\.brand-cluster \.sync-status\{display:inline-flex;align-items:center;justify-content:center;[^}]*width:112px;flex:0 0 112px;[^}]*overflow:hidden/.test(cssCrowd) &&
+    /\.brand-cluster \.sync-label\{min-width:0;overflow:hidden;[^}]*text-overflow:ellipsis/.test(cssCrowd) &&
+    !/\.action-group \.sync-status/.test(cssCrowd) &&
+    /sync-saving \.sync-dot\{background:#e9b949/.test(cssCrowd) &&
+    /sync-error\{border-color:#e0655a/.test(cssCrowd));
+  check('board person+location chips shrink proportionally (flex 1 1 0)',
+    /\.board-meta-row \.person-chip\{flex:1 1 0;min-width:0\}/.test(cssCrowd) &&
+    !!wCrowd.document.querySelector('.board-meta-row .person-chip') &&
+    !!wCrowd.document.querySelector('.board-meta-row .location-chip'));
+}
+
+  /* Mobile vertical UI: boards top / calendar bottom split, bottom nav,
+     Focus as bottom sheet fitting 390px (Alex Android screenshot). */
+  const cssMob = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8');
+  const mob = cssMob.slice(cssMob.indexOf('Mobile vertical UI'));
+  const wMob = loadApp({ settings: { onboarded: true, lang: 'en' }, events: [] }); await tick();
+  check('mobile: split layout boards 44% top, calendar fills below',
+    /\.layout\{flex-direction:column;height:calc\(100dvh - var\(--header-h,58px\) - var\(--mobile-nav-h\)\)/.test(mob) &&
+    /#boards-sidebar\{position:static;transform:none;[^}]*width:100%;flex:0 0 44%/.test(mob) &&
+    /\.cal-wrap\{flex:1 1 0;min-height:0;width:100%\}/.test(mob) &&
+    /\.layout\.mobile-boards \.cal-wrap\{display:none\}/.test(mob) &&
+    /\.layout\.mobile-calendar #boards-sidebar\{display:none\}/.test(mob));
+  check('mobile: bottom nav 5 tabs, desktop hidden',
+    /\.mobile-nav\{display:none\}/.test(cssMob) &&
+    /\.mobile-nav\{display:grid;grid-template-columns:repeat\(5,1fr\);position:fixed;left:0;right:0;bottom:0/.test(mob) &&
+    !!wMob.document.querySelector('.mobile-nav [data-mobile-view="boards"]') &&
+    !!wMob.document.querySelector('.mobile-nav [data-mobile-view="split"]') &&
+    !!wMob.document.querySelector('.mobile-nav [data-mobile-view="calendar"]'));
+  check('mobile: focus panel is a viewport-width bottom sheet',
+    /header \.menu\.pomodoro\{position:fixed;left:var\(--space-2\);right:var\(--space-2\);/.test(mob) &&
+    /width:auto;min-width:0;max-width:none;max-height:calc\(100dvh - var\(--mobile-nav-h\)/.test(mob));
+  check('mobile: menus, pickers and modals fit viewport width',
+    /header \.menu\{position:static;width:100%;min-width:0;max-width:100%/.test(mob) &&
+    /\.picker-pop,\.suggest-pop,\.pv-pop\{position:fixed;left:var\(--space-2\)!important;right:var\(--space-2\);/.test(mob) &&
+    /#eventForm,\.sheet,\.detail,\.auth-sheet,\.onboarding\{width:100%;max-width:100%;/.test(mob));
+
+  /* Mobile: linear calendar (week view reverted, illegible) +
+     full-screen Focus via portal + keyboard-safe login */
+  const wMob2 = loadApp({ settings: { onboarded: true, lang: 'en' }, events: [] });
+  await tick(); await tick();
+  check('mobile: linear year calendar, no week view',
+    !!wMob2.document.querySelector('#calendar .month-row') &&
+    !wMob2.document.querySelector('.week-cal') &&
+    !/\.week-cal|#calendar,\.cal-wrap \.hint\{display:none\}/.test(mob));
+  Object.defineProperty(wMob2, 'innerWidth', { value: 390, configurable: true });
+  wMob2.document.querySelector('[data-mobile-focus]').click(); await tick();
+  const pomoDlg = wMob2.document.querySelector('body > .menu.pomodoro.pomodoro-portal');
+  check('mobile: bottom-nav Focus opens full-screen sheet portaled to body',
+    !!pomoDlg && !!pomoDlg.querySelector('[data-pomo="close"]') &&
+    /body>\.menu\.pomodoro\.pomodoro-portal\{position:fixed;inset:0;[^}]*z-index:600;pointer-events:auto;[^}]*height:100dvh/.test(mob) &&
+    /\.pomodoro \.pomo-time\{font-size:clamp\(72px,22vw,104px\)/.test(mob));
+  pomoDlg.querySelector('[data-pomo="close"]').click(); await tick();
+  check('mobile: Focus close returns to calendar',
+    !wMob2.document.querySelector('.menu.pomodoro'));
+  const modalsSrc = readFileSync(new URL('../src/components/Modals.svelte', import.meta.url), 'utf8');
+  check('mobile: login sized to visualViewport, inputs scroll into view',
+    /visualViewport/.test(modalsSrc) && /auth-overlay/.test(modalsSrc) &&
+    /scrollIntoView/.test(modalsSrc) &&
+    /\.auth-sheet input\{min-height:52px;font-size:16px\}/.test(mob));
 
 console.log(`\nALL ${passed} CHECKS PASSED`);
 process.exit(0);

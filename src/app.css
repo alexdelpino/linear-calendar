@@ -1100,7 +1100,7 @@ body[data-theme=dark] .priority-chip.on{background:color-mix(in srgb,var(--prio)
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .board .dot{flex:0 0 auto}
 .board .priority-chip{flex:0 0 auto}
-.board-meta-row .person-chip{flex:0 1 auto;min-width:0}
+.board-meta-row .person-chip{flex:1 1 0;min-width:0}
 .board-when-row{justify-content:space-between}
 .board .when{flex:1 1 auto;min-width:0;white-space:nowrap;
   overflow:hidden;text-overflow:ellipsis}
@@ -1162,3 +1162,190 @@ body[data-theme=dark] .edit-btn{background:#242837;color:#f4f2ea}
 .select-empty{padding:var(--space-2) var(--space-3)}
 .none-chip{--status:var(--border);--prio:var(--border);opacity:.75}
 .none-chip.on{opacity:1;background:var(--panel);color:var(--muted)}
+
+/* Sync login must be impossible to miss: the site is public, but only
+   the account login brings the calendar to this browser.
+   The banner lives inside the sticky header so --header-h (measured
+   by ResizeObserver) keeps the layout height correct. */
+.sync-banner{flex:1 1 100%;display:flex;align-items:center;gap:var(--space-3);
+  padding:var(--space-2) var(--space-3);border:2px solid var(--accent);
+  border-radius:var(--radius-l);color:var(--text);
+  background:color-mix(in srgb,var(--accent) 22%,var(--panel));
+  box-shadow:0 4px 16px color-mix(in srgb,var(--accent) 28%,transparent)}
+.sync-banner-icon{display:inline-flex;align-items:center;justify-content:center;
+  flex:0 0 auto;width:38px;height:38px;border-radius:50%;
+  background:var(--accent);color:var(--on-accent,#fff)}
+.sync-banner-icon svg{width:21px;height:21px}
+.sync-banner-copy{display:flex;flex-direction:column;gap:1px;flex:1 1 auto;min-width:0}
+.sync-banner-copy strong{font-size:16px;line-height:1.25}
+.sync-banner-copy small{font-size:13px;line-height:1.35;color:var(--text);opacity:.82}
+.sync-banner .login-btn{flex:0 0 auto;min-height:44px;padding:var(--space-2) var(--space-4);
+  font-size:15px}
+header button.login-btn{display:inline-flex;align-items:center;gap:var(--space-1);
+  box-shadow:0 3px 12px color-mix(in srgb,var(--accent) 45%,transparent)}
+header button.login-btn svg{width:16px;height:16px}
+@media(max-width:760px){
+  .sync-banner{align-items:flex-start}
+  .sync-banner .login-btn{align-self:center}
+}
+@media print{.sync-banner{display:none!important}}
+
+/* Calendar labels never overlap: width is the reserved interval from
+   layoutLabels (visible day-units of the .days container), font shrinks
+   with crowding tier. Hover no longer scales into neighbours. */
+.ev-label{max-width:calc(var(--label-units,8) * 100cqw / var(--total-units,31));
+  font-size:calc(clamp(10px,.82vw,12.5px) * var(--label-font,1))}
+body[data-zoom=fit] .ev-label{font-size:calc(clamp(8.5px,.68vw,10px) * var(--label-font,1))}
+body[data-zoom=large] .ev-label{font-size:calc(clamp(12px,.95vw,14.5px) * var(--label-font,1))}
+body.dyslexic .ev-label{font-size:calc(clamp(9.5px,.78vw,12px) * var(--label-font,1))}
+.ev-line:hover .ev-label{transform:translateY(-1px)}
+/* Board meta chips: person + location (+delivery) shrink proportionally,
+   each truncating its own half instead of one crushing the other. */
+.board-meta-row .person-chip{flex:1 1 0;min-width:0}
+.board-meta-row .chip-text{flex:1 1 auto;min-width:0}
+
+/* Sync indicator: left of the header, next to the brand. Fixed width
+   (flex-basis locked, label truncates) so Saving/Saved/Error text
+   changes never shift any other header element. */
+.brand-cluster{display:inline-flex;align-items:center;gap:var(--space-2);
+  margin-right:auto;min-width:0;flex:0 1 auto}
+header .brand{margin-right:0}
+.brand-cluster .sync-status{display:inline-flex;align-items:center;justify-content:center;
+  gap:var(--space-1);align-self:center;box-sizing:border-box;
+  width:112px;flex:0 0 112px;min-height:32px;
+  padding:var(--space-1) var(--space-2);overflow:hidden;
+  border-radius:var(--radius-pill);border:1.5px solid var(--border);
+  background:var(--panel);color:var(--text);font-size:13px;font-weight:800;
+  line-height:1;white-space:nowrap}
+.brand-cluster .sync-label{min-width:0;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+.brand-cluster .sync-status svg{width:14px;height:14px;flex:0 0 auto}
+.brand-cluster .sync-dot{width:8px;height:8px;border-radius:50%;flex:0 0 auto;
+  background:#57b47e}
+.brand-cluster .sync-status.sync-saving .sync-dot{background:#e9b949;
+  animation:sync-pulse 1s ease-in-out infinite}
+.brand-cluster .sync-status.sync-error{border-color:#e0655a;color:#c0392b}
+.brand-cluster .sync-status.sync-error .sync-dot{background:#e0655a}
+body[data-theme=dark] .brand-cluster .sync-status{background:#242837;
+  border-color:#454c68;color:#f4f2ea}
+body[data-theme=dark] .brand-cluster .sync-status.sync-error{color:#ffb3ab}
+@keyframes sync-pulse{50%{opacity:.35}}
+@media (prefers-reduced-motion:reduce){
+  .brand-cluster .sync-status.sync-saving .sync-dot{animation:none}}
+@media(max-width:760px){
+  .brand-cluster{flex:1 1 auto;flex-wrap:wrap}
+  .brand-cluster .sync-status{width:104px;flex-basis:104px}}
+.token-row{display:flex;gap:var(--space-1);align-items:center}
+.token-row input{flex:1 1 auto;min-width:0;font-family:ui-monospace,monospace;font-size:12.5px}
+.token-row button{flex:none}
+
+/* --- Mobile vertical UI (Alex, Android screenshot): boards top half,
+   calendar bottom half, both independently scrollable and linked to the
+   same state/filters; bottom nav switches Boards / Split / Calendar.
+   Every panel, menu, popover and modal fits the viewport width.
+   Desktop (>760px) is untouched. --- */
+.mobile-nav{display:none}
+@media(max-width:760px){
+  :root{--mobile-nav-h:calc(60px + env(safe-area-inset-bottom,0px))}
+  body{overflow:hidden}
+  header{padding:var(--space-2);gap:var(--space-2);max-height:100dvh;overflow-y:auto}
+  header .clock{display:none} /* brand + sync + hamburger must fit 390px */
+  .brand-cluster{flex:1 1 auto;min-width:0;flex-wrap:nowrap}
+  header .brand{font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .brand-cluster .sync-status{width:auto;flex:0 1 auto;max-width:104px}
+  .hamburger{flex:0 0 44px}
+  header.nav-open .hdr-group{border-radius:var(--radius-l)}
+  header.nav-open .actions{gap:var(--space-2)}
+  /* Split layout: boards prioritized on top, calendar below. */
+  .layout{flex-direction:column;height:calc(100dvh - var(--header-h,58px) - var(--mobile-nav-h));min-height:0}
+  #boards-sidebar{position:static;transform:none;box-shadow:none;z-index:auto;
+    width:100%;flex:0 0 44%;min-height:0;overflow-y:auto;overflow-x:hidden;
+    border-right:none;border-bottom:2px solid var(--accent);padding:var(--space-3)}
+  .layout.boards-collapsed #boards-sidebar{width:100%;flex-basis:44%;padding:var(--space-3)}
+  .layout.boards-collapsed .sidebar-title{display:inline-flex}
+  .sidebar-collapse,.sidebar-resize,.drawer-backdrop,.sidebar-credit{display:none!important}
+  .cal-wrap{flex:1 1 0;min-height:0;width:100%}
+  .layout.mobile-boards #boards-sidebar{flex:1 1 auto;border-bottom:none}
+  .layout.mobile-boards .cal-wrap{display:none}
+  .layout.mobile-calendar #boards-sidebar{display:none}
+  .layout.mobile-calendar .cal-wrap{flex:1 1 auto}
+  #boards{gap:var(--space-2)}
+  .board{padding:var(--space-3)}
+  #calendar{margin:0 var(--space-1)}
+  .month-label{flex-basis:44px;width:44px;font-size:13px}
+  .sometime-col{flex-basis:58px;width:58px}
+  .days{min-width:900px;flex-basis:900px}
+  .intentions{flex-direction:column}
+  /* Bottom navigation */
+  .mobile-nav{display:grid;grid-template-columns:repeat(5,1fr);position:fixed;left:0;right:0;bottom:0;z-index:180;
+    height:var(--mobile-nav-h);padding:var(--space-1) var(--space-1) env(safe-area-inset-bottom,0px);
+    background:color-mix(in srgb,var(--panel) 94%,transparent);backdrop-filter:blur(10px);
+    border-top:1.5px solid var(--border)}
+  .mobile-nav button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;
+    border:none;background:transparent;border-radius:var(--radius-m);padding:var(--space-1) 0;
+    font-size:11px;font-weight:800;line-height:1.1;min-height:52px;min-width:0}
+  .mobile-nav button svg{width:20px;height:20px}
+  .mobile-nav button.on{background:color-mix(in srgb,var(--accent) 26%,var(--panel));color:var(--text)}
+  .mobile-nav-add{color:var(--accent)}
+  .mobile-nav-add>span:first-child{font-size:22px;line-height:.8}
+  /* Menus inside the open header: full width, never off-screen */
+  header .menu{position:static;width:100%;min-width:0;max-width:100%;box-shadow:none;max-height:60dvh;overflow-y:auto}
+  header .menu-wrap{flex:1 1 100%;min-width:0}
+  /* Focus/Pomodoro: bottom sheet above the nav, fully usable at 390px */
+  header .menu.pomodoro{position:fixed;left:var(--space-2);right:var(--space-2);
+    bottom:calc(var(--mobile-nav-h) + var(--space-2));top:auto;z-index:260;
+    width:auto;min-width:0;max-width:none;max-height:calc(100dvh - var(--mobile-nav-h) - var(--space-4));
+    overflow-y:auto;box-shadow:var(--shadow);border:1.5px solid var(--accent)}
+  .pomo-time{font-size:44px}
+  .pomo-phase button{min-height:52px;font-size:12px}
+  .pomo-edit{grid-template-columns:1fr 1fr}
+  .pomo-edit input{min-width:0;width:100%}
+  /* Pickers/popovers: bottom sheets spanning the viewport */
+  .picker-pop,.suggest-pop,.pv-pop{position:fixed;left:var(--space-2)!important;right:var(--space-2);
+    top:auto!important;bottom:calc(var(--mobile-nav-h) + var(--space-2));z-index:400;
+    width:auto;min-width:0;max-width:none;max-height:calc(100dvh - var(--mobile-nav-h) - var(--space-4));overflow-y:auto}
+  .cp-pop,.icon-pop{max-width:calc(100vw - 16px);max-height:calc(100dvh - 16px)}
+  .icon-grid{grid-template-columns:repeat(6,1fr)}
+  /* Modals/sheets fit, single column rows */
+  .overlay{padding:var(--space-2);align-items:flex-end}
+  #eventForm,.sheet,.detail,.auth-sheet,.onboarding{width:100%;max-width:100%;
+    max-height:calc(100dvh - var(--space-4));padding:var(--space-4);overflow-x:hidden}
+  .row2{grid-template-columns:1fr}
+  .form-actions button{min-height:44px}
+  .detail-label{width:auto;flex:none}
+  .sync-banner{flex-wrap:wrap}
+  .sync-banner .login-btn{flex:1 1 100%}
+}
+@media print{.mobile-nav{display:none!important}}
+
+/* --- Mobile full-screen Focus + keyboard-safe login (Alex, Android).
+   Mobile calendar stays the linear year view in the split layout. --- */
+.pomo-head{display:none}
+@media(max-width:760px){
+  /* Focus: true full-screen sheet, nothing clipped, big timer */
+  header .menu.pomodoro,body>.menu.pomodoro.pomodoro-portal{position:fixed;inset:0;left:0;right:0;top:0;bottom:0;
+    z-index:600;pointer-events:auto;width:100%;height:100dvh;max-height:100dvh;min-width:0;
+    max-width:none;border:none;border-radius:0;box-shadow:none;
+    overflow-y:auto;overscroll-behavior:contain;
+    padding:calc(var(--space-4) + env(safe-area-inset-top,0px)) var(--space-4)
+      calc(var(--space-5) + env(safe-area-inset-bottom,0px));
+    display:flex;flex-direction:column;gap:var(--space-4)}
+  .pomo-head{display:flex;align-items:center;justify-content:space-between;
+    font-size:18px;font-weight:900}
+  .pomo-head span{display:inline-flex;align-items:center;gap:var(--space-2)}
+  .pomo-close{width:48px;height:48px;border-radius:50%;font-size:18px;
+    border:1.5px solid var(--border);background:var(--panel)}
+  .pomodoro .pomo-phase button{min-height:64px;font-size:14px}
+  .pomodoro .pomo-time{font-size:clamp(72px,22vw,104px);line-height:1;
+    text-align:center;font-weight:900;padding:var(--space-3) 0}
+  .pomodoro .pomo-actions{display:grid;grid-template-columns:1fr 1fr;gap:var(--space-3)}
+  .pomodoro .pomo-actions button{min-height:60px;font-size:17px}
+  .pomodoro .pomo-edit{grid-template-columns:1fr 1fr;gap:var(--space-3)}
+  .pomodoro .pomo-edit input{min-height:48px;font-size:16px}
+  /* Login above the keyboard (visualViewport-sized overlay) */
+  .auth-overlay{align-items:flex-end;padding:var(--space-2)}
+  .auth-overlay .auth-sheet{width:100%;max-height:100%;overflow-y:auto;
+    padding-bottom:calc(var(--space-4) + env(safe-area-inset-bottom,0px))}
+  .auth-sheet input{min-height:52px;font-size:16px} /* 16px: no auto-zoom */
+  .auth-sheet button{min-height:52px}
+}

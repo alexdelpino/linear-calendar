@@ -7,14 +7,29 @@
  *   GET  /api/me                         -> {email} or 401
  *   GET  /api/state                      -> {state, updated_at} or {state:null}
  *   PUT  /api/state   {state}            -> {updated_at}  (last-write-wins)
+ *   GET  /api/token                      -> personal API token status (session)
+ *   POST /api/token                      -> generate/replace token, shown once
+ *   DELETE /api/token                    -> revoke token (session)
+ *   GET  /api/agent/state                -> state (Bearer personal token)
+ *   POST /api/agent/events               -> append one validated event
+ *   PATCH /api/agent/events/:id          -> update fields (incl. stage)
+ *   DELETE /api/agent/events/:id         -> delete one event
+ *   GET  /api/agent/stages               -> list stages
+ *   POST /api/agent/stages               -> create stage if missing
+ *   GET  /api/agent/upcoming?days=14     -> upcoming occurrences
  * Everything else is served from static assets.
  *
  * Security: passwords are PBKDF2-SHA256 (100k iterations, random salt) via
  * WebCrypto — never stored in plaintext. Session tokens are random 32 bytes;
  * only their SHA-256 hash is stored. Cookie is HttpOnly + Secure + SameSite=Lax.
  *
- * Optional private mode: set env SITE_USER + SITE_PASSWORD secrets and the
- * whole site (app + API) sits behind Basic Auth, like Alex's instance.
+ * The site itself is public: anyone can open the app. Calendar data is
+ * protected by the account login — every /api/ route except signup/login
+ * requires a valid session, except /api/agent/* which requires the
+ * account's personal API token (for an assistant/agent the user trusts;
+ * only its SHA-256 hash is stored, it is shown once, and generating a
+ * new one or revoking it in Settings kills the old one immediately).
+ * There is no site-wide password gate.
  * Without a D1 binding (env.DB) the API answers 501 and the app runs local-only.
  */
 
@@ -110,6 +125,253 @@ const recordAttempt = (env, a) => env.DB.prepare(
 const clearAttempts = (env, a) =>
   env.DB.prepare('DELETE FROM auth_attempts WHERE key = ?').bind(a.key).run();
 
+
+/* --- Personal API token (one per account, for Dustin / an agent) ---
+   Format lc_pat_<64 hex>. Only the SHA-256 hash is stored. Generating
+   replaces any previous token; revoking deletes the row. The table is
+   created lazily so existing D1 databases migrate themselves. */
+const TOKEN_RE = /^lc_pat_[0-9a-f]{64}$/;
+async function ensureTokenTable(env) {
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS api_tokens (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL,
+    last_used_at TEXT)`).run();
+}
+async function agentUser(env, request) {
+  const m = (request.headers.get('Authorization') || '')
+    .match(/^Bearer (lc_pat_[0-9a-f]{64})$/);
+  if (!m) return null;
+  await ensureTokenTable(env);
+  const hash = await sha256Hex(m[1]);
+  const row = await env.DB.prepare(
+    `SELECT u.id, u.email FROM api_tokens t JOIN users u ON u.id = t.user_id
+     WHERE t.token_hash = ?`).bind(hash).first();
+  if (!row) return null;
+  await env.DB.prepare('UPDATE api_tokens SET last_used_at = ? WHERE token_hash = ?')
+    .bind(new Date().toISOString(), hash).run();
+  return row;
+}
+async function readStateRow(env, userId) {
+  const row = await env.DB.prepare(
+    'SELECT json, updated_at FROM states WHERE user_id = ?').bind(userId).first();
+  if (!row) return null;
+  try { return { state: JSON.parse(row.json), updated_at: row.updated_at }; }
+  catch { return null; }
+}
+const isObj = v => v && typeof v === 'object' && !Array.isArray(v);
+const validDateStr = v => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(v || '')) return false;
+  const [y, m, d] = v.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+};
+const addDaysStr = (s, n) => {
+  const [y, m, d] = s.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
+};
+const cleanStr = (v, max) => typeof v === 'string'
+  ? v.normalize('NFC').trim().slice(0, max) : '';
+const foldKey = v => String(v ?? '').normalize('NFC').trim().toLowerCase()
+  .normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+const findStage = (categories, wanted) => categories.find(c => isObj(c) &&
+  foldKey(c.name) === foldKey(wanted));
+const cleanList = v => {
+  const list = Array.isArray(v) ? v : (typeof v === 'string' ? v.split(',') : []);
+  const seen = new Set(), out = [];
+  for (const item of list.slice(0, 20)) {
+    const name = cleanStr(item, 120), key = name.toLowerCase();
+    if (name && !seen.has(key)) { seen.add(key); out.push(name); }
+  }
+  return out;
+};
+
+/* Validate + normalize one agent-submitted event against the account's
+   existing stages/defaults. Returns {event} or {error}. Unknown stage
+   is rejected (Settings creates, events only select — same rule as
+   the UI) with the valid stage names, so the agent can retry. */
+function buildAgentEvent(state, input) {
+  if (!isObj(input)) return { error: 'event must be an object' };
+  const title = cleanStr(input.title, 200);
+  if (!title) return { error: 'title is required' };
+  const sometime = typeof input.sometime === 'string' && input.sometime
+    ? input.sometime : '';
+  if (sometime && !/^\d{4}-(0[1-9]|1[0-2])$/.test(sometime))
+    return { error: 'sometime must be YYYY-MM' };
+  const start = sometime ? '' : (input.start || '');
+  if (!sometime && !validDateStr(start))
+    return { error: 'start must be a valid YYYY-MM-DD date' };
+  const end = sometime ? '' : (input.end || start);
+  if (!sometime && (!validDateStr(end) || end < start))
+    return { error: 'end must be a valid date on or after start' };
+  const time = sometime ? '' : (input.time || '');
+  if (time && !/^([01]\d|2[0-3]):[0-5]\d$/.test(time))
+    return { error: 'time must be HH:MM (24h)' };
+  const categories = Array.isArray(state.categories) ? state.categories : [];
+  const wanted = cleanStr(input.stage ?? input.category, 80);
+  const stage = wanted ? findStage(categories, wanted) : categories[0];
+  if (!stage) return { error: `unknown stage "${wanted}"`,
+                       stages: categories.map(c => c.name) };
+  const settings = isObj(state.settings) ? state.settings : {};
+  const pick = (value, allowed, fallback) =>
+    value === undefined ? fallback
+    : (value === null || allowed.includes(value)) ? value : undefined;
+  const status = pick(input.status, ['todo', 'doing', 'done'],
+    ['todo', 'doing', 'done'].includes(settings.defaultStatus)
+      ? settings.defaultStatus : null);
+  if (status === undefined) return { error: 'status must be todo|doing|done|null' };
+  const priority = pick(input.priority, ['high', 'medium', 'low'],
+    ['high', 'medium', 'low'].includes(settings.defaultPriority)
+      ? settings.defaultPriority : null);
+  if (priority === undefined) return { error: 'priority must be high|medium|low|null' };
+  const repeat = sometime ? '' : (input.repeat || '');
+  if (!['', 'weekly', 'monthly'].includes(repeat))
+    return { error: 'repeat must be weekly|monthly or omitted' };
+  const people = cleanList(input.people);
+  const locations = cleanList(input.locations ?? input.location);
+  return { event: {
+    id: crypto.randomUUID().replace(/-/g, '').slice(0, 16),
+    title, start, end, time, category: stage.name, status, priority,
+    repeat, sometime, people: people.join(', '), locations,
+    location: locations[0] || '', delivery: cleanStr(input.delivery, 160),
+    description: typeof input.description === 'string'
+      ? input.description.normalize('NFC').trim().slice(0, 4000) : '',
+    icsUid: '',
+  } };
+}
+
+
+const STAGE_KINDS = ['task', 'social', 'other', 'sneaky'];
+const STAGE_ICONS = ['menu','chevron-left','chevron-right','calendar','book',
+  'heart','briefcase','star','users','plane','cake','gift','dumbbell',
+  'music','film','check','clock','flag','home','euro','pin','note','spark',
+  'camera','code','gamepad','coffee','car','train','sun','moon','target',
+  'rocket','leaf','wallet','phone','mail','mountain','palette','utensils',
+  'bed','pill','graduation','pencil','flask','stethoscope','swim','bike',
+  'tent','paw','ticket','copy','layers','eye','eye-off','timer','dumbbell2'];
+const PASTEL_COLORS = ['#8fb3e8','#a8c8ec','#9fd4c0','#b5dfa7','#f2d492',
+  '#f6c39a','#f2a9a2','#efa8c8','#c9b6e8','#a9b7e4','#93cfd4','#cbb9a0'];
+
+/* Build a stage from agent input, or return the existing one (folded
+   name match). Existing stages are never modified by POST. */
+function buildAgentStage(state, input) {
+  if (!isObj(input)) return { error: 'stage must be an object' };
+  const name = cleanStr(input.name, 80);
+  if (!name) return { error: 'name is required' };
+  const categories = Array.isArray(state.categories) ? state.categories : [];
+  const existing = findStage(categories, name);
+  if (existing) return { stage: existing, created: false };
+  const kind = input.kind === undefined ? 'other' : input.kind;
+  if (!STAGE_KINDS.includes(kind))
+    return { error: 'kind must be task|social|other|sneaky' };
+  if (input.color !== undefined && !/^#[0-9a-f]{6}$/i.test(input.color || ''))
+    return { error: 'color must be #rrggbb' };
+  if (input.icon !== undefined && !STAGE_ICONS.includes(input.icon))
+    return { error: 'unknown icon', icons: STAGE_ICONS };
+  return { created: true, stage: { name, kind,
+    color: input.color || PASTEL_COLORS[categories.length % PASTEL_COLORS.length],
+    icon: input.icon || 'star' } };
+}
+
+/* Merge a PATCH into an existing event and revalidate the whole thing
+   through buildAgentEvent, keeping id/icsUid and untouched fields.
+   Setting start clears sometime; setting sometime (or clearing it
+   with null/'') switches modes explicitly. */
+function patchAgentEvent(state, existing, input) {
+  if (!isObj(input)) return { error: 'patch must be an object' };
+  const merged = { ...existing, ...input, id: existing.id };
+  if ('stage' in input || 'category' in input)
+    merged.stage = input.stage ?? input.category;
+  else merged.stage = existing.category;
+  delete merged.category;
+  if ('sometime' in input) merged.sometime = input.sometime || '';
+  else if ('start' in input) merged.sometime = '';
+  if (merged.sometime) { merged.start = ''; merged.end = ''; }
+  else if (!('end' in input) && existing.sometime && 'start' in input)
+    merged.end = input.start;
+  const built = buildAgentEvent(state, merged);
+  if (built.error) return built;
+  return { event: { ...existing, ...built.event,
+    id: existing.id, icsUid: existing.icsUid || '' } };
+}
+
+/* Optimistic read-modify-write shared by agent mutations: fn(state)
+   returns {state, result, status} to write, {result, status} for a
+   no-op, or {error, status, ...} to reject. Retries on concurrent
+   browser sync instead of clobbering it. */
+async function mutateAgentState(env, userId, fn) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const row = await readStateRow(env, userId);
+    if (!row) return json(
+      { error: 'calendar not initialized: log in in the app first' }, 409);
+    const out = fn(row.state);
+    if (out.error) return json(out, out.status || 400);
+    if (!out.state) return json({ ...out.result,
+      updated_at: row.updated_at }, out.status || 200);
+    const text = JSON.stringify(out.state);
+    if (new TextEncoder().encode(text).length > MAX_STATE_BYTES)
+      return json({ error: 'state too large' }, 413);
+    const updatedAt = new Date().toISOString() + '-' +
+      crypto.randomUUID().slice(0, 8);
+    const res = await env.DB.prepare(
+      `UPDATE states SET json = ?, updated_at = ?
+       WHERE user_id = ? AND updated_at = ?`)
+      .bind(text, updatedAt, userId, row.updated_at).run();
+    if (res?.meta?.changes) return json({ ...out.result,
+      updated_at: updatedAt }, out.status || 200);
+  }
+  return json({ error: 'state changed concurrently, retry' }, 409);
+}
+
+/* Upcoming occurrences in [from, from+days): expands weekly/monthly
+   repeats, includes multi-day events overlapping the window and
+   sometime (month-only) events whose month intersects it. Done events
+   are excluded unless include_done=1. */
+function upcomingEvents(state, from, days, includeDone) {
+  const to = addDaysStr(from, days - 1), out = [];
+  const events = Array.isArray(state.events) ? state.events.filter(isObj) : [];
+  for (const ev of events) {
+    if (!includeDone && ev.status === 'done') continue;
+    if (ev.sometime) {
+      if (/^\d{4}-\d{2}$/.test(ev.sometime) &&
+          ev.sometime >= from.slice(0, 7) && ev.sometime <= to.slice(0, 7))
+        out.push({ ...ev, days_left: null });
+      continue;
+    }
+    if (!validDateStr(ev.start)) continue;
+    const end0 = validDateStr(ev.end) && ev.end >= ev.start ? ev.end : ev.start;
+    const lenMs = Date.parse(end0) - Date.parse(ev.start);
+    let cur = ev.start, guard = 0;
+    while (cur <= to && guard++ < 400) {
+      const occEnd = new Date(Date.parse(cur) + lenMs).toISOString().slice(0, 10);
+      if (occEnd >= from)
+        out.push({ ...ev, start: cur, end: occEnd,
+          days_left: Math.round((Date.parse(cur) - Date.parse(from)) / 86400000) });
+      if (ev.repeat === 'weekly') cur = addDaysStr(cur, 7);
+      else if (ev.repeat === 'monthly') {
+        const [y, m, d] = cur.split('-').map(Number);
+        const day = Number(ev.start.slice(8, 10));
+        const next = new Date(Date.UTC(y, m, 1));
+        const dim = new Date(Date.UTC(next.getUTCFullYear(),
+          next.getUTCMonth() + 1, 0)).getUTCDate();
+        next.setUTCDate(Math.min(day, dim));
+        cur = next.toISOString().slice(0, 10);
+      } else break;
+    }
+  }
+  out.sort((a, b) => (a.start || a.sometime + '-01')
+    .localeCompare(b.start || b.sometime + '-01') ||
+    (a.time || '').localeCompare(b.time || '') ||
+    String(a.title).localeCompare(String(b.title)));
+  return out.slice(0, 200);
+}
+const todayInTz = tz => {
+  try {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: tz,
+      year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  } catch { return new Date().toISOString().slice(0, 10); }
+};
+
 async function readJson(request) {
   try { return await request.json(); } catch { return null; }
 }
@@ -197,7 +459,6 @@ async function api(env, request, url) {
     let body;
     try { body = JSON.parse(text); } catch { return json({ error: 'invalid json' }, 400); }
     const state = body?.state;
-    const isObj = v => v && typeof v === 'object' && !Array.isArray(v);
     if (!isObj(state) || !Array.isArray(state.events) || !Array.isArray(state.categories) ||
         !state.events.every(isObj) || !state.categories.every(isObj))
       return json({ error: 'invalid state shape' }, 400);
@@ -209,25 +470,123 @@ async function api(env, request, url) {
     return json({ updated_at: updatedAt });
   }
 
+
+  /* Personal API token management: session only. The plaintext token
+     is returned exactly once, by POST; GET only reports status. */
+  if (path === '/api/token' && ['GET', 'POST', 'DELETE'].includes(request.method)) {
+    const user = await currentUser(env, request);
+    if (!user) return json({ error: 'not logged in' }, 401);
+    await ensureTokenTable(env);
+    if (request.method === 'GET') {
+      const row = await env.DB.prepare(
+        'SELECT created_at, last_used_at FROM api_tokens WHERE user_id = ?')
+        .bind(user.id).first();
+      return json(row ? { exists: true, created_at: row.created_at,
+                          last_used_at: row.last_used_at }
+                      : { exists: false, created_at: null, last_used_at: null });
+    }
+    if (request.method === 'DELETE') {
+      await env.DB.prepare('DELETE FROM api_tokens WHERE user_id = ?')
+        .bind(user.id).run();
+      return json({ ok: true, exists: false });
+    }
+    const token = 'lc_pat_' + hex(crypto.getRandomValues(new Uint8Array(32)).buffer);
+    const createdAt = new Date().toISOString();
+    await env.DB.prepare(
+      `INSERT INTO api_tokens (user_id, token_hash, created_at, last_used_at)
+       VALUES (?, ?, ?, NULL)
+       ON CONFLICT(user_id) DO UPDATE SET token_hash = excluded.token_hash,
+         created_at = excluded.created_at, last_used_at = NULL`)
+      .bind(user.id, await sha256Hex(token), createdAt).run();
+    return json({ token, created_at: createdAt }, 201);
+  }
+
+  /* Agent API: Bearer personal token only (never the session cookie),
+     so a leaked token can be revoked without touching the account. */
+  if (path.startsWith('/api/agent/')) {
+    const user = await agentUser(env, request);
+    if (!user) return json({ error: 'invalid or missing API token' }, 401);
+    if (path === '/api/agent/state' && request.method === 'GET') {
+      const row = await readStateRow(env, user.id);
+      return json(row ? { state: row.state, updated_at: row.updated_at }
+                      : { state: null, updated_at: null });
+    }
+    if (path === '/api/agent/upcoming' && request.method === 'GET') {
+      const row = await readStateRow(env, user.id);
+      if (!row) return json({ error: 'calendar not initialized: log in in the app first' }, 409);
+      const daysRaw = Number(url.searchParams.get('days') ?? 14);
+      const days = Number.isFinite(daysRaw)
+        ? Math.min(365, Math.max(1, Math.round(daysRaw))) : 14;
+      const fromParam = url.searchParams.get('from') || '';
+      const from = validDateStr(fromParam) ? fromParam
+        : todayInTz(url.searchParams.get('tz') || 'Europe/Madrid');
+      const includeDone = ['1', 'true'].includes(url.searchParams.get('include_done'));
+      return json({ from, to: addDaysStr(from, days - 1), days,
+        events: upcomingEvents(row.state, from, days, includeDone) });
+    }
+    if (path === '/api/agent/events' && request.method === 'POST') {
+      const body = await readJson(request);
+      const input = isObj(body?.event) ? body.event : body;
+      return mutateAgentState(env, user.id, state => {
+        const built = buildAgentEvent(state, input);
+        if (built.error) return built;
+        return { status: 201, result: { event: built.event },
+          state: { ...state, events: [
+            ...(Array.isArray(state.events) ? state.events : []),
+            built.event] } };
+      });
+    }
+    const eventMatch = path.match(/^\/api\/agent\/events\/([^/]+)$/);
+    if (eventMatch && ['PATCH', 'DELETE'].includes(request.method)) {
+      const id = decodeURIComponent(eventMatch[1]);
+      const body = request.method === 'PATCH' ? await readJson(request) : null;
+      const input = isObj(body?.event) ? body.event : body;
+      return mutateAgentState(env, user.id, state => {
+        const events = Array.isArray(state.events) ? state.events : [];
+        const existing = events.find(e => isObj(e) && e.id === id);
+        if (!existing) return { error: 'event not found', status: 404 };
+        if (request.method === 'DELETE')
+          return { result: { ok: true, deleted: id, event: existing },
+            state: { ...state,
+              events: events.filter(e => !(isObj(e) && e.id === id)) } };
+        const patched = patchAgentEvent(state, existing, input);
+        if (patched.error) return patched;
+        return { result: { event: patched.event },
+          state: { ...state, events: events.map(e =>
+            isObj(e) && e.id === id ? patched.event : e) } };
+      });
+    }
+    if (path === '/api/agent/stages' && request.method === 'GET') {
+      const row = await readStateRow(env, user.id);
+      if (!row) return json(
+        { error: 'calendar not initialized: log in in the app first' }, 409);
+      const stages = Array.isArray(row.state.categories)
+        ? row.state.categories : [];
+      return json({ stages, updated_at: row.updated_at });
+    }
+    if (path === '/api/agent/stages' && request.method === 'POST') {
+      const body = await readJson(request);
+      const input = isObj(body?.stage) ? body.stage : body;
+      return mutateAgentState(env, user.id, state => {
+        const built = buildAgentStage(state, input);
+        if (built.error) return built;
+        if (!built.created)
+          return { result: { stage: built.stage, created: false } };
+        return { status: 201,
+          result: { stage: built.stage, created: true },
+          state: { ...state, categories: [
+            ...(Array.isArray(state.categories) ? state.categories : []),
+            built.stage] } };
+      });
+    }
+    return json({ error: 'not found' }, 404);
+  }
+
   return json({ error: 'not found' }, 404);
 }
 
 export default {
   async fetch(request, env) {
-    // Optional private instance: Basic Auth in front of everything.
-    if (env.SITE_PASSWORD) {
-      const creds = `${env.SITE_USER || 'alex'}:${env.SITE_PASSWORD}`;
-      const expected = 'Basic ' + btoa(String.fromCharCode(...new TextEncoder().encode(creds)));
-      // Compare hashes in constant time: no length/content timing oracle.
-      const [got, want] = await Promise.all([
-        sha256Hex(request.headers.get('Authorization') || ''), sha256Hex(expected)]);
-      if (!timingSafeEqual(got, want))
-        return new Response('Unauthorized', {
-          status: 401,
-          headers: { 'WWW-Authenticate': 'Basic realm="Linear Calendar"',
-                     ...SECURITY_HEADERS },
-        });
-    }
     const url = new URL(request.url);
     if (url.pathname.startsWith('/api/')) {
       // CSRF defense in depth (cookie is already SameSite=Lax): a browser

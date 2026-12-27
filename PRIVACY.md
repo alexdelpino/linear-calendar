@@ -7,6 +7,14 @@ Linear Calendar is local-first.
   are the OpenDyslexic font, optional place suggestions
   (OpenStreetMap Nominatim, only while you type a location), and any
   ICS URL you explicitly import.
+- **The site is public, your data is not:** anyone can open the app,
+  but calendar data sits behind the account login. Every sync API
+  route except signup/login requires a valid session — except
+  `/api/agent/*`, which requires the account's personal API token
+  (generated in Settings, shown once, stored only as a SHA-256 hash,
+  revocable anytime) — so each account only ever sees its own
+  calendar. Whoever holds that token can read the calendar and add
+  events: treat it like a password.
 - **With an account** (self-hosted instances): your calendar state is
   stored on that instance's server (Cloudflare D1) so it can sync
   between your devices. Passwords are stored only as PBKDF2-SHA256

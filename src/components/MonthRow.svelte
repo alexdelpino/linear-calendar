@@ -2,7 +2,7 @@
   import Icon from './Icon.svelte';
   import { appState, hiddenCats, styleOf, countdown,
            pad, iso, parse, daysInMonth, matchesFilters, BOARD_RANGES, addDays,
-           personMeta, locationMeta, deliveryMeta, eventPeople, eventLocations, STATUS } from '../lib/store.js';
+           personMeta, locationMeta, deliveryMeta, eventPeople, eventLocations, STATUS, layoutLabels } from '../lib/store.js';
   import { strings } from '../lib/i18n.js';
   const T = $derived(strings($appState.settings.lang));
   let { year, month, inst, selecting, onSometime, onOpenSometime } = $props();
@@ -37,6 +37,17 @@
      dot, label above (or below). Single-day = one dot + label that may
      overflow into neighbouring cells. Lanes reserve room for the label so
      labels never wrap vertically or collide. */
+  const unitCentre = day =>
+    colUnits.slice(0, offset + day - 1).reduce((a, b) => a + b, 0) +
+    (colUnits[offset + day - 1] || 0) / 2;
+  function secondaryParts(e) {
+    const parts = [];
+    if (disp.daysLeft !== false && e.status !== 'done')
+      parts.push(countdown(e, new Date(), st.lang, $appState).text);
+    if (disp.time && e.time) parts.push(e.time);
+    if (disp.people && e.people) parts.push(e.people);
+    return parts.join(' · ');
+  }
   const segs = $derived.by(() => {
     const list = monthInst
       .filter(e => { // hide events that fall entirely on hidden weekend days
@@ -52,20 +63,16 @@
         contL: e.start < mStart, contR: e.end > mEnd }))
       .map(seg => { while (seg.s < seg.en && isHiddenDay(seg.s)) seg.s++;
                     while (seg.en > seg.s && isHiddenDay(seg.en)) seg.en--; return seg; })
-      .sort((a, b) => st.filters?.sort === 'title'
-        ? a.e.title.localeCompare(b.e.title) || a.s - b.s
-        : a.s - b.s || b.en - a.en);
-    const laneEnds = [];
-    for (const seg of list) {
-      const labelDays = Math.min(9, Math.max(1,
-        Math.ceil(((disp.name === false ? 0 : seg.e.title.length) * 6.2 + 52) / 40)));
-      const effEnd = Math.max(seg.en, Math.min(dim, seg.s + labelDays - 1));
-      let lane = laneEnds.findIndex(end => end < seg.s);
-      if (lane < 0) { lane = laneEnds.length; laneEnds.push(effEnd); }
-      else laneEnds[lane] = effEnd;
-      seg.lane = lane;
-    }
-    return list;
+      .map(seg => ({ ...seg,
+        x: unitCentre(seg.s), xEnd: unitCentre(seg.en),
+        title: seg.e.title, showName: disp.name !== false,
+        secondary: secondaryParts(seg.e),
+        iconsOn: disp.icon !== false, iconCount: disp.icon === false ? 0 : 1 +
+          (disp.people ? eventPeople(seg.e).length : 0) +
+          eventLocations(seg.e).length + (seg.e.delivery ? 1 : 0) }));
+    // Interval-packed lanes over reserved label+line intervals; crowding
+    // hides secondary info, abbreviates titles, shrinks font (store.js).
+    return layoutLabels(list, totalUnits).laid;
   });
   const lanes = $derived(segs.length ? Math.max(...segs.map(s => s.lane)) + 1 : 0);
   const today = iso(new Date());
@@ -79,15 +86,6 @@
     return key >= today.slice(0, 7) && key <= addDays(today, days).slice(0, 7);
   }));
 
-  function labelParts(e) {
-    const parts = [];
-    if (disp.name !== false) parts.push(e.title);
-    if (disp.daysLeft !== false && e.status !== 'done')
-      parts.push(countdown(e, new Date(), st.lang, $appState).text);
-    if (disp.time && e.time) parts.push(e.time);
-    if (disp.people && e.people) parts.push(e.people);
-    return parts.join(' · ');
-  }
 </script>
 
 <div class="month-row" class:month-even={month % 2 === 1}
@@ -96,7 +94,7 @@
      id={year === new Date().getFullYear() && month === new Date().getMonth() ? 'current-month' : undefined}>
   <div class="month-label">{T.months[month]}<small>{year}</small></div>
   <div class="days" data-month={month} data-year={year} data-offset={offset}
-       data-total-units={totalUnits} data-units={colUnits.join(",")} style="grid-template-columns:{gridCols}">
+       data-total-units={totalUnits} data-units={colUnits.join(",")} style="grid-template-columns:{gridCols};--total-units:{totalUnits}">
     {#each Array(offset) as _}<div class="cell empty"></div>{/each}
     {#each Array(31) as _, i}
       {@const d = i + 1}
@@ -117,26 +115,26 @@
     {#each segs as seg (seg.e.id + seg.e.start)}
       {@const sty = styleOf($appState, seg.e)}
       <div class="ev-line {seg.e.status || 'none'}" data-id={seg.e.id}
-           class:flip={seg.s >= 22 && !seg.multi}
+           class:flip={seg.flip} data-lane={seg.lane} data-tier={seg.tier}
            class:below={disp.labelPos === 'below'}
-           style="left:{centrePct(seg.s)}%;width:{seg.multi ? Math.max(0, centrePct(seg.en) - centrePct(seg.s)) : 0}%;top:calc(var(--daynum-h,20px) + {seg.lane} * var(--lane-h,30px));--cat:{sty.color}"
+           style="left:{centrePct(seg.s)}%;width:{seg.multi ? Math.max(0, centrePct(seg.en) - centrePct(seg.s)) : 0}%;top:calc(var(--daynum-h,20px) + {seg.lane} * var(--lane-h,30px));--cat:{sty.color};--label-units:{seg.labelUnits};--label-font:{seg.fontScale}"
            title="{seg.e.title} · {seg.e.start}{seg.multi ? ' → ' + seg.e.end : ''}{seg.e.time ? ' · ' + seg.e.time : ''}{seg.e.status ? ' · ' + T.statusLabels[seg.e.status] : ''}{seg.e.priority ? ' · ' + T.priorityLabels[seg.e.priority] : ''}">
         <span class="handle l"></span>
         <span class="ev-label status-outline"
               style="--status:{STATUS[seg.e.status]?.color || 'transparent'}">
-          {#if disp.icon !== false}<Icon name={seg.e.status === 'done' ? 'check' : sty.icon} />{/if}
-          <span class="ev-label-text">{labelParts(seg.e)}</span>
-          {#if disp.icon !== false && disp.people}
+          {#if seg.showIcons}<Icon name={seg.e.status === 'done' ? 'check' : sty.icon} />{/if}
+          <span class="ev-label-text">{seg.labelText}</span>
+          {#if seg.showIcons && disp.people}
             {#each eventPeople(seg.e) as person}
               {@const pm = personMeta($appState, person)}
               <span class="ev-person" style="--cat:{pm.color}" title={person}><Icon name={pm.icon} /></span>
             {/each}
           {/if}
-            {#each disp.icon !== false ? eventLocations(seg.e) : [] as loc}
+            {#each seg.showIcons ? eventLocations(seg.e) : [] as loc}
               {@const lm = locationMeta($appState, loc)}
               <span class="ev-person" style="--cat:{lm.color}" title={loc}><Icon name={lm.icon} /></span>
             {/each}
-            {#if disp.icon !== false && seg.e.delivery}
+            {#if seg.showIcons && seg.e.delivery}
               {@const dm = deliveryMeta($appState, seg.e.delivery)}
               <span class="ev-person" style="--cat:{dm.color}" title="{T.delivery}: {seg.e.delivery}"><Icon name={dm.icon} /></span>
             {/if}

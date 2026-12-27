@@ -4,8 +4,8 @@ Build a private, shareable linear calendar (Nick Milo philosophy): whole year at
 glance, 9 years continuous scroll, month rows, day cells, few chosen events, layers
 Life/Obligations/Sneaky, intentions + reflection per year, Sometime per month.
 
-Stack: Vite + Svelte 5, static deploy to Cloudflare Worker (Basic Auth private
-instance; accounts + D1 sync for sharing; GitHub-ready self-hosting in README).
+Stack: Vite + Svelte 5, static deploy to Cloudflare Worker (public site;
+accounts + D1 sync protect calendar data; GitHub-ready self-hosting in README).
 Data: localStorage, real-time autosync when logged in with sync status indicator,
 import/export JSON + Markdown (LYT frontmatter) + ICS (Google Calendar import by
 secret iCal URL/file, export .ics; OAuth two-way documented as future).

@@ -1,4 +1,4 @@
-// Private instance with accounts + sync (Alex's calendari Worker).
+// Public instance with accounts + sync (Alex's calendari Worker).
 // Copy this file to wrangler.jsonc in the repo ROOT (replacing the old
 // static-only config), paste your D1 database_id, then deploy:
 //   npx wrangler d1 create linear-calendar
@@ -6,8 +6,9 @@
 //   npm run build
 //   Copy-Item dist\* public\ -Recurse -Force   (PowerShell)
 //   npx wrangler deploy
-// SITE_USER / SITE_PASSWORD secrets stay as they are: worker/worker.js
-// puts Basic Auth in front of the app AND the /api/ sync endpoints.
+// No site password: the app is public and calendar data is protected
+// by the account login on the /api/ sync endpoints. Old SITE_USER /
+// SITE_PASSWORD secrets, if any, are ignored and can be deleted.
 {
   "name": "calendari",
   "main": "worker/worker.js",

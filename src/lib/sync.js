@@ -2,7 +2,7 @@
  * - Probes /api/me on load: 200 = logged in, 401 = accounts available,
  *   anything else (404/501/network) = local-only mode, no login UI.
  * - When logged in, every state change is autosynced (debounced PUT),
- *   with a saving/saved/error status. Pull on load, every 60s and when
+ *   with a saving/saved/error status. Pull on load, every 15s and when
  *   the tab becomes visible again. Conflicts: last-write-wins via the
  *   server updated_at timestamp; unsynced local edits win over a pull.
  * - A failed pull NEVER triggers an upload: local state only goes up
@@ -31,8 +31,8 @@ const api = (path, opts = {}) =>
 
 /* Returns 'ok' (remote applied/current), 'empty' (no server state yet)
    or 'error' (unknown — caller must not upload over it). */
-async function pull() {
-  if (!get(auth).email || dirty) return 'error';
+async function pull(force = false) {
+  if (!get(auth).email || (dirty && !force)) return 'error';
   const revAtStart = localRev;
   try {
     const r = await api('/api/state');
@@ -40,11 +40,12 @@ async function pull() {
     if (!r.ok) return 'error';
     const { state, updated_at } = await r.json();
     if (!state) return 'empty';
-    if (dirty || localRev !== revAtStart) return 'ok'; // edited during fetch: local wins
-    if (updated_at && updated_at !== serverUpdatedAt) {
+    if (!force && (dirty || localRev !== revAtStart)) return 'ok'; // edited during fetch: local wins
+    if (force || (updated_at && updated_at !== serverUpdatedAt)) {
       serverUpdatedAt = updated_at;
       applyingRemote = true;
       try { appState.set(normalize(state)); } finally { applyingRemote = false; }
+      if (force) dirty = false; // remote just replaced local wholesale
       syncStatus.set('saved');
     }
     return 'ok';
@@ -77,11 +78,16 @@ function schedulePush() {
   saveTimer = setTimeout(push, 800);
 }
 
-async function afterLogin(email) {
+async function afterLogin(email, explicit = false) {
   const previousOwner = owner();
   auth.set({ available: true, email });
   serverUpdatedAt = null;
-  const result = await pull();
+  /* Explicit login/signup is the user saying "bring my calendar here":
+     remote state downloads even if this browser (e.g. incognito) has
+     unsynced local edits — unless those edits belong to this same
+     account, in which case they upload first instead of being lost. */
+  if (explicit && dirty && previousOwner === email) await push();
+  const result = await pull(explicit && previousOwner !== email);
   if (result === 'empty') {
     if (previousOwner && previousOwner !== email &&
         !confirm('This account is empty, but this browser has a calendar from another account. Upload it to this account?')) {
@@ -89,7 +95,9 @@ async function afterLogin(email) {
       applyingRemote = true;
       try { appState.set(normalize({ events: [] })); } finally { applyingRemote = false; }
     }
-    dirty = true; schedulePush();
+    /* New/empty account: upload the existing local calendar NOW, before
+       the auth modal closes, so signup never leaves it only-local. */
+    dirty = true; await push();
   }
   if (result !== 'error') setOwner(email);
 }
@@ -125,7 +133,7 @@ export async function login(email, password, signup = false) {
   });
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(data.error || 'login failed');
-  await afterLogin(data.email);
+  await afterLogin(data.email, true);
 }
 
 export async function logout() {
@@ -137,3 +145,15 @@ export async function logout() {
   dirty = false;
   syncStatus.set('local');
 }
+
+/* Personal API token for an agent (Dustin): managed from Settings
+   while logged in. The plaintext is returned once by generate. */
+async function tokenApi(method) {
+  const r = await api('/api/token', { method });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || 'token request failed');
+  return data;
+}
+export const agentTokenStatus = () => tokenApi('GET');
+export const generateAgentToken = () => tokenApi('POST');
+export const revokeAgentToken = () => tokenApi('DELETE');

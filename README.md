@@ -91,28 +91,44 @@ npx wrangler deploy
 
 API (`worker/worker.js`): `POST /api/signup`, `POST /api/login`,
 `POST /api/logout`, `GET /api/me`, `GET|PUT /api/state`.
+
+**Personal API token (for an agent/assistant):** while logged in,
+Settings → *Dustin / agent API token* → Generate. The token
+(`lc_pat_…`) is shown once; only its SHA-256 hash is stored in D1.
+Give it to the agent through a secure vault, never by chat.
+Regenerating or revoking kills the old token immediately. With
+`Authorization: Bearer <token>`:
+
+- `GET /api/agent/state` → `{state, updated_at}`
+- `POST /api/agent/events` `{title, start, end?, time?, stage?,
+  status?, priority?, people?, locations?/location?, delivery?,
+  description?, repeat?, sometime?}` → `201 {event, updated_at}`.
+  Stage must already exist (defaults to the first); status/priority
+  default to the account's Settings defaults.
+- `PATCH /api/agent/events/:id` partial fields (incl. `stage`/`category`)
+  → `{event, updated_at}`; `DELETE /api/agent/events/:id` → `{ok, deleted}`.
+- `GET /api/agent/stages` → `{stages}`; `POST /api/agent/stages`
+  `{name, kind?, color?, icon?}` creates it if missing (201, `created:true`),
+  otherwise returns the existing stage unchanged (200, `created:false`).
+- `GET /api/agent/upcoming?days=14&from=YYYY-MM-DD&tz=Europe/Madrid`
+  → `{from, to, days, events}` with repeats expanded, done events
+  excluded unless `include_done=1`.
 Input is validated (email shape, password ≥ 8 chars, state shape and
 1 MB cap). Login/signup are throttled in D1 (10 attempts per email+IP
-per 15 minutes), mutations check the Origin header, Basic Auth is
-compared in constant time, and every response carries security
-headers (nosniff, no-referrer, frame-ancestors 'none').
+per 15 minutes), mutations check the Origin header, and every
+response carries security headers (nosniff, no-referrer,
+frame-ancestors 'none'). The site itself is public — anyone can open
+the app — but calendar data is protected by the account login: every
+`/api/` route except signup/login requires a valid session (or, for
+`/api/agent/*`, that account's personal API token), so each person
+only ever sees their own calendar.
 
-### Private single-user instance (optional)
+### Turning sync on for an existing static instance
 
-Set `SITE_USER` / `SITE_PASSWORD` secrets and the Worker puts the
-whole site (app + API) behind Basic Auth:
-
-```bash
-npx wrangler secret put SITE_USER
-npx wrangler secret put SITE_PASSWORD
-```
-
-### Turning sync on for an existing static + Basic Auth instance
-
-If your Worker currently only serves static assets behind Basic Auth
-(data in each browser's `localStorage`, different per browser/PC),
-switch its entry point to `worker/worker.js` — it already merges
-Basic Auth + `/api/` + static assets — and bind a D1 database.
+If your Worker currently only serves static assets (data in each
+browser's `localStorage`, different per browser/PC), switch its entry
+point to `worker/worker.js` — it serves the app plus the `/api/`
+sync endpoints — and bind a D1 database.
 `worker/wrangler.jsonc.example` is that config ready to copy to
 `wrangler.jsonc` in the repo root. On Windows/PowerShell:
 
@@ -127,10 +143,11 @@ Copy-Item dist\* public\ -Recurse -Force
 npx wrangler deploy
 ```
 
-Then open the site: a **Log in** button appears in the header.
-Create the account once, and log in with the same account on every
-other browser/PC — the calendar then syncs automatically. Your
-existing `SITE_USER` / `SITE_PASSWORD` secrets are untouched.
+Then open the site: a **Log in** banner/button appears. Create the
+account once, and log in with the same account on every other
+browser/PC — the calendar then syncs automatically. No site-wide
+password is needed; if an older deployment set `SITE_USER` /
+`SITE_PASSWORD` secrets, they are now ignored and can be deleted.
 
 ## Google Calendar
 

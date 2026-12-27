@@ -72,6 +72,17 @@
   }
   function reset() { running = false; paused = false; remain = null; phase = 'focus'; completed = 0; }
   function setPhase(p) { phase = p; running = false; paused = false; remain = null; }
+  /* Mobile: header actions are display:none when nav closed, which would
+     hide this dialog too. Portal it to <body> so bottom-nav Focus works. */
+  function portal(node) {
+    if (window.innerWidth > 760) return {};
+    node.classList.add('pomodoro-portal');
+    document.body.appendChild(node);
+    return { destroy() { node.remove(); } };
+  }
+  $effect(() => { const h = () => open = true;
+    window.addEventListener('open-pomodoro', h);
+    return () => window.removeEventListener('open-pomodoro', h); });
 </script>
 
 <span class="menu-wrap pomodoro-wrap">
@@ -79,7 +90,10 @@
     title={T.pomodoro} onclick={() => open = !open}>
     <Icon name="timer" />{running || remain !== null ? label : T.focus}</button>
   {#if open}
-    <div class="menu pomodoro" role="dialog" aria-label={T.pomodoro}>
+    <div class="menu pomodoro" use:portal role="dialog" aria-modal="true" aria-label={T.pomodoro}>
+      <div class="pomo-head"><span><Icon name="timer" />{T.pomodoro}</span>
+        <button type="button" class="pomo-close" data-pomo="close"
+          aria-label={T.close} onclick={() => open = false}>✕</button></div>
       <div class="pomo-phase" role="group" aria-label={T.pomodoro}>
         <button class:on={phase === 'focus'} aria-pressed={phase === 'focus'}
           onclick={() => setPhase('focus')}><span>{T.pomodoroFocusPhase}</span><small>{cfg.focus}m</small></button>

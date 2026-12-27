@@ -21,3 +21,9 @@ CREATE TABLE IF NOT EXISTS auth_attempts (
   count INTEGER NOT NULL,
   window_start INTEGER NOT NULL  -- unix seconds
 );
+CREATE TABLE IF NOT EXISTS api_tokens (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL UNIQUE,  -- SHA-256 of lc_pat_… token, hex
+  created_at TEXT NOT NULL,
+  last_used_at TEXT
+);
