@@ -1,0 +1,19 @@
+# Copy to wrangler.toml, fill in your D1 database id, then:
+#   npx wrangler d1 create linear-calendar
+#   npx wrangler d1 execute linear-calendar --remote --file=worker/schema.sql
+#   npm run build
+#   npx wrangler deploy
+name = "linear-calendar"
+main = "worker/worker.js"
+compatibility_date = "2026-12-17"
+workers_dev = true
+
+[assets]
+directory = "dist"
+binding = "ASSETS"
+run_worker_first = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "linear-calendar"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
