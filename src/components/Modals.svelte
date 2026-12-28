@@ -326,6 +326,7 @@
                 <option value="">{T.no}</option>
                 <option value="weekly">{T.weekly}</option>
                 <option value="monthly">{T.monthly}</option>
+                <option value="yearly">{T.yearly}</option>
               </select></label>
           </div>
         </div>
@@ -419,7 +420,7 @@
               title="{T.priority}: {ev.priority ? T.priorityLabels[ev.priority] : T.noneLabel}"
               aria-label="{T.priority}: {ev.priority ? T.priorityLabels[ev.priority] : T.noneLabel}"
               onclick={() => appState.update(s => cyclePriority(s, ev.id))}>{#if ev.priority}<Icon name="flag" />{T.priorityLabels[ev.priority]}{:else}✕ {T.noneLabel}{/if}</button>
-            {#if ev.repeat}· {ev.repeat === 'weekly' ? T.repeatsWeekly : T.repeatsMonthly}{/if}
+            {#if ev.repeat}· {ev.repeat === 'weekly' ? T.repeatsWeekly : ev.repeat === 'yearly' ? T.repeatsYearly : T.repeatsMonthly}{/if}
           </div>
         </div>
         <span class="spacer"></span>

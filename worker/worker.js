@@ -225,8 +225,8 @@ function buildAgentEvent(state, input) {
       ? settings.defaultPriority : null);
   if (priority === undefined) return { error: 'priority must be high|medium|low|null' };
   const repeat = sometime ? '' : (input.repeat || '');
-  if (!['', 'weekly', 'monthly'].includes(repeat))
-    return { error: 'repeat must be weekly|monthly or omitted' };
+  if (!['', 'weekly', 'monthly', 'yearly'].includes(repeat))
+    return { error: 'repeat must be weekly|monthly|yearly or omitted' };
   const people = cleanList(input.people);
   const locations = cleanList(input.locations ?? input.location);
   return { event: {
@@ -323,7 +323,7 @@ async function mutateAgentState(env, userId, fn) {
   return json({ error: 'state changed concurrently, retry' }, 409);
 }
 
-/* Upcoming occurrences in [from, from+days): expands weekly/monthly
+/* Upcoming occurrences in [from, from+days): expands weekly/monthly/yearly
    repeats, includes multi-day events overlapping the window and
    sometime (month-only) events whose month intersects it. Done events
    are excluded unless include_done=1. */
@@ -348,7 +348,13 @@ function upcomingEvents(state, from, days, includeDone) {
         out.push({ ...ev, start: cur, end: occEnd,
           days_left: Math.round((Date.parse(cur) - Date.parse(from)) / 86400000) });
       if (ev.repeat === 'weekly') cur = addDaysStr(cur, 7);
-      else if (ev.repeat === 'monthly') {
+      else if (ev.repeat === 'yearly') {
+        const [y, m, d] = ev.start.split('-').map(Number);
+        const nextY = Number(cur.slice(0, 4)) + 1;
+        const dim = new Date(Date.UTC(nextY, m, 0)).getUTCDate();
+        cur = new Date(Date.UTC(nextY, m - 1, Math.min(d, dim)))
+          .toISOString().slice(0, 10);
+      } else if (ev.repeat === 'monthly') {
         const [y, m, d] = cur.split('-').map(Number);
         const day = Number(ev.start.slice(8, 10));
         const next = new Date(Date.UTC(y, m, 1));

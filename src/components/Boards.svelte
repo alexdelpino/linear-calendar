@@ -94,7 +94,7 @@
                 <span class="board-desc" title={e.description}>{e.description}</span>
               {/if}
               <span class="board-row board-when-row">
-                <span class="when">{parse(e.start).getDate()} {T.months[parse(e.start).getMonth()]} {parse(e.start).getFullYear()}{e.time ? ' · ' + e.time : ''}{e.repeat ? ' · ' + (e.repeat === 'weekly' ? T.repeatsWeekly : T.repeatsMonthly) : ''}</span>
+                <span class="when">{parse(e.start).getDate()} {T.months[parse(e.start).getMonth()]} {parse(e.start).getFullYear()}{e.time ? ' · ' + e.time : ''}{e.repeat ? ' · ' + (e.repeat === 'weekly' ? T.repeatsWeekly : e.repeat === 'yearly' ? T.repeatsYearly : T.repeatsMonthly) : ''}</span>
                 <span class="count {cd.cls}">{cd.text}</span>
               </span>
             </li>

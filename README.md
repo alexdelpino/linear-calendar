@@ -45,7 +45,7 @@ UI in **English / Català / Español** (header switcher, EN default).
 - Drag to create / move / resize, **Alt+drag duplicates**; detail
   panel with people, location ("Take me there" opens Maps),
   description card, countdown, duplicate and edit
-- Sometime plans (month only), weekly/monthly repeat, Pomodoro focus
+- Sometime plans (month only), weekly/monthly/yearly repeat, Pomodoro focus
   timer (fully editable), clock with seconds (12/24h)
 - Soft Paper pastel theme + dark mode, accent color (16 presets +
   custom), OpenDyslexic font and dyslexia-friendly spacing by

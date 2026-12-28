@@ -55,7 +55,7 @@ export function parseIcs(text) {
       title: unescapeText(get('SUMMARY')) || 'Event',
       start: start.date, end, time: start.time,
       category: 'Google', status: null, priority: null,
-      repeat: /FREQ=WEEKLY/.test(rrule) ? 'weekly' : /FREQ=MONTHLY/.test(rrule) ? 'monthly' : '',
+      repeat: /FREQ=WEEKLY/.test(rrule) ? 'weekly' : /FREQ=MONTHLY/.test(rrule) ? 'monthly' : /FREQ=YEARLY/.test(rrule) ? 'yearly' : '',
       sometime: '', people: '',
       location: unescapeText(get('LOCATION')),
       locations: unescapeText(get('LOCATION')) ? [unescapeText(get('LOCATION'))] : [],
@@ -88,7 +88,7 @@ export function eventsToIcs(events, s = null) {
         lines.push(`DTEND;VALUE=DATE:${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}`);
       }
     }
-    if (e.repeat) lines.push(`RRULE:FREQ=${e.repeat === 'weekly' ? 'WEEKLY' : 'MONTHLY'}`);
+    if (e.repeat) lines.push(`RRULE:FREQ=${e.repeat.toUpperCase()}`);
     const locs = Array.isArray(e.locations) && e.locations.length ? e.locations
       : (e.location ? [e.location] : []);
     if (locs.length) lines.push(`LOCATION:${escapeText(locs.join(' · '))}`);

@@ -293,7 +293,7 @@ export function normalize(s) {
       time: !sometime && validTime(e.time) ? e.time : '',
       category, status: STATUS[e.status] ? e.status : null,
       priority: PRIORITY[e.priority] ? e.priority : null,
-      repeat: !sometime && ['weekly', 'monthly'].includes(e.repeat) ? e.repeat : '',
+      repeat: !sometime && ['weekly', 'monthly', 'yearly'].includes(e.repeat) ? e.repeat : '',
       sometime,
       people: eventPeople(e).join(', '),
       locations: eventLocations(e),
@@ -610,6 +610,12 @@ export function instances(s, hCats) {
     // Fast-forward old series into the visible window.
     if (repeat === 'weekly' && cur < yStart)
       cur = addDays(cur, Math.ceil(diffDays(cur, yStart) / 7) * 7);
+    if (repeat === 'yearly' && cur < yStart) {
+      const a = parse(cur), b = parse(yStart);
+      const t = new Date(b.getFullYear() - 1, a.getMonth(), 1);
+      t.setDate(Math.min(a.getDate(), daysInMonth(t.getFullYear(), t.getMonth())));
+      cur = iso(t);
+    }
     if (repeat === 'monthly' && cur < yStart) {
       const a = parse(cur), b = parse(yStart);
       const months = (b.getFullYear() - a.getFullYear()) * 12 + b.getMonth() - a.getMonth();
@@ -622,7 +628,12 @@ export function instances(s, hCats) {
       const end = addDays(cur, len);
       if (end >= yStart) out.push({ ...ev, start: cur, end });
       if (repeat === 'weekly') cur = addDays(cur, 7);
-      else if (repeat === 'monthly') {
+      else if (repeat === 'yearly') {
+        const a = parse(cur), o = parse(ev.start);
+        const t = new Date(a.getFullYear() + 1, o.getMonth(), 1);
+        t.setDate(Math.min(o.getDate(), daysInMonth(t.getFullYear(), t.getMonth())));
+        cur = iso(t);
+      } else if (repeat === 'monthly') {
         const a = parse(cur), day = parse(ev.start).getDate();
         const t = new Date(a.getFullYear(), a.getMonth() + 1, 1);
         t.setDate(Math.min(day, daysInMonth(t.getFullYear(), t.getMonth())));
@@ -767,7 +778,7 @@ export function parseMdNote(s, text, filename) {
       : (fm.location ? [fm.location] : []),
     location: fm.location || '', delivery: (fm.delivery || '').trim(),
     description: bodyLines.slice(1).join('\n').trim(),
-    repeat: ['weekly', 'monthly'].includes(fm.repeat) ? fm.repeat : '' };
+    repeat: ['weekly', 'monthly', 'yearly'].includes(fm.repeat) ? fm.repeat : '' };
 }
 export const currentState = () => get(appState);
 
